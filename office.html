@@ -253,6 +253,13 @@
       <div id="waitBox"></div>
     </section>
 
+    <section id="sumCard" class="card" hidden>
+      <details>
+        <summary style="cursor:pointer"><b>Weekly summary and backups</b> <span class="muted" id="sumHead"></span></summary>
+        <div id="sumBox" style="margin-top:10px"></div>
+      </details>
+    </section>
+
     <div id="custView"></div>
     </div>
     <div id="outTab" hidden></div>
@@ -331,6 +338,41 @@
     try { navigator.clipboard.writeText(text).then(done, function () { banner('Select the text and press Ctrl+C.', 'err'); }); }
     catch (e) { banner('Select the text and press Ctrl+C.', 'err'); }
   }
+  // Prints an HTML string with the browser's print dialog (the same #printRoot trick the quote uses).
+  function printHtml(html) {
+    var pr = document.getElementById('printRoot'); pr.innerHTML = html;
+    document.body.classList.add('estprint');
+    var clean = function () { document.body.classList.remove('estprint'); pr.innerHTML = ''; window.removeEventListener('afterprint', clean); };
+    window.addEventListener('afterprint', clean); window.print();
+  }
+  // Saves an HTML string as a PDF file (html2pdf.js from cdnjs, loaded the first time). Offline, it opens the print view instead.
+  function htmlToPdf(html, filename, btn) {
+    var label = btn ? btn.textContent : '';
+    var busy = function (on) { if (btn) { btn.disabled = on; btn.textContent = on ? 'Making PDF...' : label; } };
+    busy(true);
+    var run = function () {
+      // the library copies the element it is given, so the off-screen parking spot is the outer box and the page itself is the inner one
+      var host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:-10000px;top:0;width:740px;overflow:hidden';
+      var page = document.createElement('div');
+      page.style.cssText = 'width:740px;background:#fff;color:#111';
+      page.innerHTML = html;
+      host.appendChild(page);
+      document.body.appendChild(host);
+      var fin = function () { if (host.parentNode) host.parentNode.removeChild(host); busy(false); };
+      try {
+        window.html2pdf().set({ margin: [0.5, 0.5, 0.6, 0.5], filename: filename, image: { type: 'jpeg', quality: 0.95 }, html2canvas: { scale: 2, useCORS: true }, jsPDF: { unit: 'in', format: 'letter', orientation: 'portrait' }, pagebreak: { mode: ['css', 'legacy'], avoid: ['tr', 'h3'] } })
+          .from(page).save().then(fin, function (e) { fin(); banner('Could not make the PDF: ' + (e && e.message ? e.message : e), 'err'); });
+      } catch (e2) { fin(); banner('Could not make the PDF: ' + (e2 && e2.message ? e2.message : e2), 'err'); }
+    };
+    if (typeof window.html2pdf === 'function') { run(); return; }
+    var s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js';
+    s.onload = run;
+    s.onerror = function () { busy(false); banner('Could not load the PDF tool (no internet?). Opening the print view instead: choose Save as PDF there.', 'err'); printHtml(html); };
+    document.head.appendChild(s);
+  }
+  function fileSlug(s) { return String(s || '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').substring(0, 40); }
   function safeStore(set, v) {
     try { if (set) { if (v) localStorage.setItem('flfc_office_key', v); else localStorage.removeItem('flfc_office_key'); } else return localStorage.getItem('flfc_office_key') || ''; } catch (e) { return ''; }
     return '';
@@ -346,7 +388,7 @@
       $('login').hidden = true; $('app').hidden = false;
       fillCustomers(d, cur ? cur.customer.id : '');
       if ($('cust').value) loadCustomer($('cust').value);
-      loadWaiting();
+      loadWaiting(); loadSummary();
     });
   }
 
@@ -379,6 +421,45 @@
     });
   }
   $('waitRefresh').addEventListener('click', loadWaiting);
+
+  // ---------- weekly summary email and Drive backups ----------
+  function loadSummary() {
+    call('summaryStatus').then(function (d) {
+      var card = $('sumCard'), box = $('sumBox');
+      if (!d || !d.ok) { card.hidden = true; return; }   // an older script version does not know this yet
+      card.hidden = false; box.innerHTML = '';
+      $('sumHead').textContent = d.on ? (d.scheduled === false ? '(schedule not set up)' : '(on)') : '(off)';
+      var lab = el('label', null, 'show'), cb = el('input'); cb.type = 'checkbox'; cb.checked = d.on;
+      lab.appendChild(cb); lab.appendChild(document.createTextNode('Email me a summary every Monday morning (change orders waiting, unpaid invoices, messages, quotes to chase, old prices). It also saves a backup to Google Drive.'));
+      cb.addEventListener('change', function () {
+        call('setSummary', { on: cb.checked }).then(function (r) { if (!r.ok) { banner(r.error || 'Could not save.', 'err'); cb.checked = !cb.checked; return; } banner(r.on ? 'Monday summary is on.' : 'Monday summary is off.', 'ok'); loadSummary(); });
+      });
+      box.appendChild(lab);
+      var info = el('p', '', 'muted');
+      info.textContent = 'Last summary: ' + (d.lastSummary || 'never') + '. Last Drive backup: ' + (d.lastBackup || 'never') + '. Backups go in the Drive folder "FLFC Backups" (newest 12 kept) and hold the price list and every saved estimate.';
+      box.appendChild(info);
+      var bar = el('div', null, 'bar');
+      if (d.scheduled === false) {
+        var sch = el('button', 'Set up the Monday schedule', 'go small');
+        sch.addEventListener('click', function () {
+          sch.disabled = true;
+          call('installSummaryTrigger').then(function (r) { sch.disabled = false; if (!r.ok) { banner(r.error || 'Could not set up the schedule.', 'err'); return; } banner('Scheduled: the summary runs every Monday around 7 AM.', 'ok'); loadSummary(); });
+        });
+        bar.appendChild(sch);
+      }
+      var now = el('button', 'Email me the summary now', 'alt small');
+      now.addEventListener('click', function () {
+        now.disabled = true;
+        call('sendSummaryNow').then(function (r) { now.disabled = false; if (!r.ok) { banner(r.error || 'Could not send.', 'err'); return; } banner('Summary emailed to you.', 'ok'); loadSummary(); });
+      });
+      var bk = el('button', 'Back up to Drive now', 'alt small');
+      bk.addEventListener('click', function () {
+        bk.disabled = true;
+        call('backupNow').then(function (r) { bk.disabled = false; if (!r.ok) { banner(r.error || 'Backup failed.', 'err'); return; } banner('Backed up: ' + r.name + ' (' + r.estimates + ' saved estimate' + (r.estimates === 1 ? '' : 's') + ').', 'ok'); loadSummary(); });
+      });
+      bar.appendChild(now); bar.appendChild(bk); box.appendChild(bar);
+    });
+  }
   $('loginForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var k = $('key').value.trim();
@@ -1122,6 +1203,7 @@
     te.head = dueHead; totalEls[j.id] = te;
     body.appendChild(stats);
     var cline = el('div', null, 'muted'); cline.style.cssText = 'margin:2px 0 6px;font-weight:bold'; te.contract = cline; body.appendChild(cline);
+    acceptSection(j, body);
 
     // line items
     body.appendChild(el('h3', 'Line items'));
@@ -1281,10 +1363,132 @@
     body.appendChild(au);
 
     filesSection(j, body);
+    costsSection(j, body);
+    closeoutSection(j, body);
 
     det.appendChild(body);
     setTimeout(function () { updateTotals(j.id); }, 0);
     return det;
+  }
+
+  // ---------- estimate acceptance, material purchases, closeout paperwork (per job) ----------
+  function ldate() { var d = new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }
+  function fullDate(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || '');
+    return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : (s || '');
+  }
+  function escH(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  function acceptSection(j, body) {
+    if (!j.accept) j.accept = { on: false, accepted: null };
+    var days = 30;
+    try { var pl = JSON.parse(localStorage.getItem('flfc_office_est_prices_v1')); if (pl && Number(pl.valid) > 0) days = Number(pl.valid); } catch (e) {}
+    var later = new Date(); later.setDate(later.getDate() + days);
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var fallback = later.getFullYear() + '-' + pad(later.getMonth() + 1) + '-' + pad(later.getDate());
+    var until = el('input'); until.type = 'date'; until.style.width = 'auto';
+    until.value = j.accept.until && j.accept.until >= ldate() ? j.accept.until : (j.accept.on && j.accept.until ? j.accept.until : fallback);
+    var row = el('div', null, 'bar'); row.style.margin = '0 0 8px';
+    var lab = el('label', null, 'show'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !!j.accept.on;
+    lab.appendChild(cb); lab.appendChild(document.createTextNode('Ask the customer to accept this estimate in their portal'));
+    var st = el('span', '', 'muted'); st.style.fontSize = '13px';
+    function paint() {
+      var t = totalsFor(j.id), acc = j.accept.accepted;
+      st.style.color = ''; st.style.fontWeight = '';
+      var lapsed = cb.checked && !!j.accept.until && j.accept.until < ldate();
+      if (acc && Math.abs(acc.amount - t.base) < 0.005) { st.textContent = 'Accepted by ' + acc.by + ' on ' + shortDate(acc.on) + ' for ' + money(r2(acc.amount)) + '. Next: send the deposit invoice.'; st.style.color = '#2e6b34'; st.style.fontWeight = 'bold'; }
+      else if (acc) st.textContent = 'They accepted ' + money(r2(acc.amount)) + ' on ' + shortDate(acc.on) + ', but the estimate is now ' + money(r2(t.base)) + '. ' + (cb.checked ? 'They will be asked again.' : 'Turn this on to ask again.');
+      else if (lapsed) { st.textContent = 'The price date passed on ' + shortDate(j.accept.until) + ', so they cannot accept it. Pick a new date to reopen it.'; st.style.color = 'var(--red)'; }
+      else if (cb.checked) st.textContent = 'Waiting for the customer to accept ' + money(r2(t.base)) + '. They see a Review and accept box in their portal.';
+      else st.textContent = 'Off. Turn it on to get a typed-name acceptance before you invoice a deposit.';
+    }
+    saver(cb, function () { return cb.checked; }, function (v) { return call('setAccept', { id: cur.customer.id, jobId: j.id, on: v, until: until.value }); }, function (v) { j.accept.on = v; if (v) j.accept.until = until.value; paint(); });
+    saver(until, function () { return until.value; }, function (v) { return call('setAccept', { id: cur.customer.id, jobId: j.id, on: cb.checked, until: v }); }, function (v) { j.accept.until = v; paint(); });
+    var ul = el('label', null, 'show'); ul.appendChild(document.createTextNode('Price good through ')); ul.appendChild(until);
+    row.appendChild(lab); row.appendChild(ul); row.appendChild(st); body.appendChild(row); paint();
+    var sc = j.scope;
+    if (sc && (sc.included.length || sc.excluded.length || sc.start)) {
+      var sr = el('div', null, 'muted'); sr.style.cssText = 'font-size:13px;margin:0 0 8px';
+      sr.appendChild(document.createTextNode('Portal shows ' + sc.included.length + ' included and ' + sc.excluded.length + ' not included line(s)' + (sc.start ? ', start week of ' + shortDate(sc.start) : '') + '. '));
+      var rm = el('button', 'Remove from portal', 'alt small'); rm.style.width = 'auto';
+      rm.addEventListener('click', function () { call('setQuoteTerms', { id: cur.customer.id, jobId: j.id, clear: true }).then(function (x) { if (!x.ok) { banner(x.error, 'err'); return; } openJobs[j.id] = true; reload(); }); });
+      sr.appendChild(rm); body.appendChild(sr);
+    }
+  }
+
+  function costsSection(j, body) {
+    var mine = (cur.costs || []).filter(function (c) { return c.job === j.id; });
+    var tot = 0; mine.forEach(function (c) { tot += c.amount; });
+    body.appendChild(el('h3', 'Material purchases' + (mine.length ? ' (' + money(r2(tot)) + ')' : '')));
+    body.appendChild(el('p', 'Office only, the customer never sees these. Log what you really paid at the store or for the dump. Results compares it with the estimate.', 'muted'));
+    mine.forEach(function (c) {
+      var r = el('div', null, 'line'); r.style.alignItems = 'center';
+      var t = el('span', shortDate(c.date) + '  ' + (c.store || 'Purchase') + (c.category && c.category !== 'Material' ? ' (' + c.category + ')' : '') + (c.note ? ' - ' + c.note : '')); t.style.flex = '1 1 auto';
+      var tail = el('div'); tail.style.cssText = 'display:flex;gap:8px;align-items:center';
+      var a = el('b', money(r2(c.amount)));
+      var d = el('button', '×', 'small danger'); d.title = 'Delete this purchase'; d.style.width = 'auto';
+      d.addEventListener('click', function () { call('deleteCost', { id: cur.customer.id, row: c.row }).then(function (x) { if (!x.ok) { banner(x.error, 'err'); return; } openJobs[j.id] = true; reload(); }); });
+      tail.appendChild(a); tail.appendChild(d); r.appendChild(t); r.appendChild(tail); body.appendChild(r);
+    });
+    var billed = 0; cur.items.forEach(function (i) { if (i.job === j.id && i.visible && /material/i.test(i.category || '')) billed += i.amount; });
+    var logged = 0; mine.forEach(function (c) { if (c.category === 'Material') logged += c.amount; });
+    if (mine.length && billed > 0) body.appendChild(el('p', 'Customer line items marked Material: ' + money(r2(billed)) + '. Material purchases logged: ' + money(r2(logged)) + '. Difference: ' + (billed >= logged ? '+' : '-') + money(r2(Math.abs(billed - logged))) + '.', 'muted'));
+    var add = el('div', null, 'line li');
+    var dt = el('input'); dt.type = 'date'; dt.value = ldate();
+    var sto = el('input'); sto.placeholder = 'Store (Home Depot)'; sto.maxLength = 60;
+    var cat = el('select'); ['Material', 'Dump', 'Other'].forEach(function (o) { cat.appendChild(el('option', o)); });
+    var amt = el('input'); amt.type = 'number'; amt.step = '0.01'; amt.placeholder = 'Amount';
+    var note = el('input'); note.placeholder = 'Note'; note.maxLength = 120;
+    var btn = el('button', 'Add purchase', 'go small');
+    btn.addEventListener('click', function () {
+      if (!(Number(amt.value) > 0)) { banner('Enter the amount you paid.', 'err'); return; }
+      call('addCost', { id: cur.customer.id, jobId: j.id, date: dt.value, store: sto.value, category: cat.value, amount: amt.value, note: note.value }).then(function (d) { if (!d.ok) { banner(d.error, 'err'); return; } openJobs[j.id] = true; reload(); });
+    });
+    [dt, sto, cat, amt, note, btn].forEach(function (x) { add.appendChild(x); });
+    body.appendChild(add);
+  }
+
+  // The closeout papers are plain drafts. The wording has not been reviewed by a lawyer.
+  function closeoutHtml(kind, j) {
+    var c = cur.customer, t = totalsFor(j.id);
+    var items = cur.items.filter(function (i) { return i.job === j.id && i.visible; });
+    var cos = items.filter(function (i) { return /change/i.test(i.type || '') && i.approved; });
+    var paidInv = cur.invoices.filter(function (i) { return i.job === j.id && i.visible && i.status === 'Paid'; });
+    var contract = r2(t.base + t.coOk), paid = r2(t.paid), bal = r2(contract - paid);
+    var open = (cur.punch || []).filter(function (p) { return p.job === j.id && !p.done; });
+    var th = 'text-align:left;padding:6px 8px;border-bottom:2px solid #3e2c1f;font-size:12px;text-transform:uppercase', td = 'padding:6px 8px;border-bottom:1px solid #ddd;font-size:14px';
+    var head = '<div style="border-bottom:3px solid #3e2c1f;padding-bottom:8px;margin-bottom:14px"><div style="font-size:20px;font-weight:700;color:#3e2c1f">Fourth Light Farm Construction, LLC</div><div style="font-size:12px;color:#666">(603) 265-1380 &middot; fourthlightfarm@gmail.com &middot; flfconstruction.com</div></div>';
+    var who = '<table style="width:100%;border-collapse:collapse;margin-bottom:12px"><tr><td style="' + td + '"><b>Customer</b><br>' + escH(c.name) + '<br>' + escH(c.address || '') + '</td><td style="' + td + '"><b>Project</b><br>' + escH(j.name) + '<br>' + escH(fullDate(ldate())) + '</td></tr></table>';
+    var sig = function (a, b) { return '<table style="width:100%;margin-top:34px"><tr><td style="width:48%;border-top:1px solid #111;padding-top:4px;font-size:12px">' + a + '</td><td style="width:4%"></td><td style="width:48%;border-top:1px solid #111;padding-top:4px;font-size:12px">' + b + '</td></tr></table>'; };
+    if (kind === 'cert') {
+      return '<div style="font-family:Segoe UI,Arial,sans-serif;color:#111;padding:6px">' + head + '<h2 style="text-align:center;margin:0 0 14px">Certificate of Completion</h2>' + who +
+        '<table style="width:100%;border-collapse:collapse"><tr><th style="' + th + '">Contract</th><th style="' + th + ';text-align:right">Amount</th></tr>' +
+        '<tr><td style="' + td + '">Original contract</td><td style="' + td + ';text-align:right">' + money(r2(t.base)) + '</td></tr>' +
+        cos.map(function (i) { return '<tr><td style="' + td + '">Change order: ' + escH(i.description) + ' <span style="color:#666;font-size:12px">(approved ' + escH(i.approved.by) + (i.approved.on ? ', ' + escH(shortDate(i.approved.on)) : '') + ')</span></td><td style="' + td + ';text-align:right">' + money(r2(i.amount)) + '</td></tr>'; }).join('') +
+        '<tr><td style="' + td + ';font-weight:700">Total contract</td><td style="' + td + ';text-align:right;font-weight:700">' + money(contract) + '</td></tr></table>' +
+        '<p style="font-size:14px;line-height:1.5;margin-top:16px">Fourth Light Farm Construction, LLC states that the work described in the contract and the approved change orders above has been completed at the property listed.' +
+        (open.length ? ' The following items remain to be finished:</p><ul style="font-size:14px">' + open.map(function (p) { return '<li>' + escH(p.text) + '</li>'; }).join('') + '</ul>' : ' No items remain to be finished.</p>') +
+        '<p style="font-size:14px;line-height:1.5">By signing, the customer confirms the work was completed' + (open.length ? ' except for the items listed' : '') + '.</p>' +
+        sig('Fourth Light Farm Construction, LLC<br>By / Date', escH(c.name) + '<br>Signature / Date') + '</div>';
+    }
+    return '<div style="font-family:Segoe UI,Arial,sans-serif;color:#111;padding:6px">' + head + '<h2 style="text-align:center;margin:0 0 14px">Final Payment Receipt' + (bal <= 0.005 ? ' - Paid in Full' : '') + '</h2>' + who +
+      '<table style="width:100%;border-collapse:collapse"><tr><th style="' + th + '">Payment (invoice)</th><th style="' + th + '">Date</th><th style="' + th + ';text-align:right">Amount</th></tr>' +
+      (paidInv.length ? paidInv.map(function (i) { return '<tr><td style="' + td + '">Invoice ' + escH(i.number) + '</td><td style="' + td + '">' + escH(fullDate(i.date)) + '</td><td style="' + td + ';text-align:right">' + money(r2(i.amount)) + '</td></tr>'; }).join('') : '<tr><td colspan="3" style="' + td + ';color:#666">No paid invoices are recorded on this job.</td></tr>') +
+      '<tr><td colspan="2" style="' + td + ';font-weight:700">Total received</td><td style="' + td + ';text-align:right;font-weight:700">' + money(paid) + '</td></tr>' +
+      '<tr><td colspan="2" style="' + td + '">Total contract (original plus approved change orders)</td><td style="' + td + ';text-align:right">' + money(contract) + '</td></tr>' +
+      '<tr><td colspan="2" style="' + td + ';font-weight:700">' + (bal <= 0.005 ? 'Balance' : 'Balance still due') + '</td><td style="' + td + ';text-align:right;font-weight:700">' + money(Math.max(0, bal)) + '</td></tr></table>' +
+      '<p style="font-size:14px;line-height:1.5;margin-top:16px">Fourth Light Farm Construction, LLC acknowledges receipt of the payments listed above for the project named. This receipt covers payments recorded in our books through ' + escH(fullDate(ldate())) + '.</p>' +
+      sig('Fourth Light Farm Construction, LLC<br>By / Date', '') + '</div>';
+  }
+  function closeoutSection(j, body) {
+    body.appendChild(el('h3', 'Closeout paperwork'));
+    var bar = el('div', null, 'bar');
+    var slug = fileSlug(cur.customer.name + '-' + j.name);
+    var b1 = el('button', 'Completion certificate (PDF)', 'alt small'), b2 = el('button', 'Final payment receipt (PDF)', 'alt small');
+    b1.addEventListener('click', function () { htmlToPdf(closeoutHtml('cert', j), 'FLFC-completion-certificate-' + slug + '.pdf', b1); });
+    b2.addEventListener('click', function () { htmlToPdf(closeoutHtml('receipt', j), 'FLFC-final-receipt-' + slug + '.pdf', b2); });
+    bar.appendChild(b1); bar.appendChild(b2); body.appendChild(bar);
+    body.appendChild(el('p', 'Built from this job\'s approved line items and paid invoices, with signature lines. These are plain drafts: have your New Hampshire attorney review the wording before you rely on them.', 'muted'));
   }
 
   // ---------- job photos and files (kept in Google Drive, office only) ----------
@@ -1893,7 +2097,7 @@
       g0().innerHTML =
         '<div class="bar" style="margin-top:14px"><input type="search" id="tl-q" placeholder="Search tools" aria-label="Search tools">' +
         '<button class="alt small" id="tl-f-all">All</button><button class="alt small" id="tl-f-need">Need</button><button class="alt small" id="tl-f-have">Have</button>' +
-        '<button class="alt small" id="tl-shopbtn">Shopping list</button><button class="go small" id="tl-print">Print / save as PDF</button></div>' +
+        '<button class="alt small" id="tl-shopbtn">Shopping list</button><button class="go small" id="tl-pdf">Download PDF</button><button class="alt small" id="tl-print">Print</button></div>' +
         '<div class="tl-totals" id="tl-totals"></div><section class="card" id="tl-shop" hidden></section><div id="tl-cats"></div>' +
         '<p class="muted">Starter lists. Tap a tool\'s box to cycle blank, Have, Need. Add or remove anything to match what FLFC really carries. Saved on this device only.</p>';
       wire(); render();
@@ -1985,8 +2189,10 @@
       ['all', 'need', 'have'].forEach(function (f) { g('f-' + f).addEventListener('click', function () { filter = f; render(); }); });
       g('shopbtn').addEventListener('click', function () { trade = trade === 'shop' ? 'all' : 'shop'; render(); });
       g('print').addEventListener('click', printLists);
+      g('pdf').addEventListener('click', printLists);
     }
-    function printLists() {
+    function printLists(ev) {
+      var asPdf = !!(ev && ev.target && ev.target.id === 'tl-pdf');
       var shopping = trade === 'shop', ds = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }), body = '';
       CATS.forEach(function (cat) {
         if (!shopping && trade !== 'all' && cat.id !== trade) return;
@@ -2004,10 +2210,7 @@
       if (!body) body = '<p style="font-size:13px;color:#555">Nothing marked Need yet.</p>';
       var html = '<div style="font-family:Segoe UI,Arial,sans-serif;color:#111;padding:10px;max-width:720px;margin:0 auto"><div style="border-bottom:3px solid #3e2c1f;padding-bottom:8px">' +
         '<div style="font-size:20px;font-weight:700;color:#3e2c1f">Fourth Light Farm Construction, LLC</div><div style="font-size:15px">' + (shopping ? 'Tool shopping list' : 'Tool lists') + '</div><div style="font-size:12px;color:#666">Prepared ' + esc(ds) + '</div></div>' + body + '</div>';
-      var pr = document.getElementById('printRoot'); pr.innerHTML = html;
-      document.body.classList.add('estprint');
-      var clean = function () { document.body.classList.remove('estprint'); pr.innerHTML = ''; window.removeEventListener('afterprint', clean); };
-      window.addEventListener('afterprint', clean); window.print();
+      if (asPdf) htmlToPdf(html, 'FLFC-' + (shopping ? 'tool-shopping-list' : 'tool-lists') + '.pdf', ev.target); else printHtml(html);
     }
     // ---- drop-down menu on the tab bar ----
     function catName(id) { for (var i = 0; i < CATS.length; i++) if (CATS[i].id === id) return CATS[i].name; return ''; }
@@ -2121,11 +2324,48 @@
           '<div><label>Material and sub cost ($)</label><input id="oh-jmat" type="number" min="0" step="any"></div>' +
           '<div><label>Dump, travel, other direct ($)</label><input id="oh-joth" type="number" min="0" step="any"></div></div>' +
           '<div class="stats" id="oh-job"></div>' +
-          '<p class="muted">Overhead is added by labor hour. The price covers crew, materials, overhead and your target profit. Compare it to what you quoted.</p></section>';
+          '<p class="muted">Overhead is added by labor hour. The price covers crew, materials, overhead and your target profit. Compare it to what you quoted.</p></section>' +
+        '<section class="card"><h2>5. What if?</h2><p class="muted" style="margin-top:0">Try a change without touching your real numbers: hire someone, raise the rate, add a truck payment. Leave a box empty to keep today\'s number.</p>' +
+          '<div class="grid2" id="oh-wi-in">' + WI.map(function (w) { return '<div><label>' + w[1] + '</label><input id="oh-wi-' + w[0] + '" type="number" step="any" data-wi="' + w[0] + '"></div>'; }).join('') + '</div>' +
+          '<div style="overflow-x:auto;margin-top:10px"><table><thead><tr><th>Figure</th><th class="num">Now</th><th class="num">What if</th><th class="num">Change</th></tr></thead><tbody id="oh-wi-out"></tbody></table></div>' +
+          '<div class="bar" style="margin-top:10px"><button class="alt small" id="oh-wi-clear">Clear the what-if</button><button class="alt small" id="oh-wi-apply">Make these my real numbers</button></div></section>';
       wire(); fill(); drawRows(); render();
     }
     var KEYS = ['people', 'hpw', 'wks', 'util', 'wage', 'rate', 'profit', 'goal', 'jhrs', 'jmat', 'joth'];
-    function fill() { KEYS.forEach(function (k) { g(k).value = S[k]; }); }
+    // what-if boxes: blank means "same as now"
+    var WI = [['people', 'People who bill hours'], ['hpw', 'Hours per week (each)'], ['wks', 'Weeks worked per year'], ['util', 'Billable % of hours'], ['wage', 'Wage + burden ($ per paid hour)'], ['rate', 'Rate you bill ($/hr)'], ['goal', 'Weekly goal ($ per week)'], ['extra', 'Extra overhead ($ per month)']];
+    function wiVal(k) { var v = S.wi && S.wi[k]; return v == null ? '' : String(v).trim(); }
+    function scenario() {
+      var s = JSON.parse(JSON.stringify(S)), any = false;
+      ['people', 'hpw', 'wks', 'util', 'wage', 'rate', 'goal'].forEach(function (k) { if (wiVal(k) !== '') { s[k] = wiVal(k); any = true; } });
+      if (n(wiVal('extra')) !== 0) { s.rows.push({ n: 'What-if extra cost', a: n(wiVal('extra')), f: 'm' }); any = true; }
+      return { s: s, any: any };
+    }
+    function fill() { KEYS.forEach(function (k) { g(k).value = S[k]; }); WI.forEach(function (w) { g('wi-' + w[0]).value = wiVal(w[0]); }); }
+    function renderWi() {
+      var out = g('wi-out'); if (!out) return;
+      WI.forEach(function (w) { var i = g('wi-' + w[0]); if (i) i.placeholder = w[0] === 'extra' ? '0' : String(S[w[0]]); });
+      var sc = scenario(), a = calc(S), b = calc(sc.s);
+      if (!sc.any) { out.innerHTML = '<tr><td colspan="4" class="muted">Type a number in any box above to compare it with today.</td></tr>'; return; }
+      if (!a.ok || !b.ok) { out.innerHTML = '<tr><td colspan="4" class="muted">Fill in people, hours, weeks and billable % first.</td></tr>'; return; }
+      // [label, now, what-if, formatter, higherIsBetter]
+      var rows = [
+        ['Cost per billed hour', a.costHr, b.costHr, usd, false],
+        ['Overhead per billable hour', a.perHr, b.perHr, usd, false],
+        ['Billable hours per week', a.weekHrs, b.weekHrs, r1, true],
+        ['Weekly minimum (zero profit)', a.weekMin, b.weekMin, usd0, false],
+        ['Hours to bill for the goal', a.hrsGoal, b.hrsGoal, r1, false],
+        ['Most the crew can bill', a.capacity, b.capacity, usd0, true],
+        ['Profit per billed hour', a.profitHr, b.profitHr, usd, true],
+        ['Profit at the weekly goal', a.weekProfit, b.weekProfit, usd0, true]
+      ];
+      if (a.markup != null && b.markup != null) rows.push(['Markup on direct costs', a.markup, b.markup, pct, false]);
+      out.innerHTML = rows.map(function (r) {
+        var d = r[2] - r[1], good = Math.abs(d) < 0.005 ? '' : ((d > 0) === r[4] ? 'var(--ok)' : 'var(--red)');
+        var ds = Math.abs(d) < 0.005 ? '-' : (d > 0 ? '+' : '-') + r[3](Math.abs(d));
+        return '<tr><td>' + r[0] + '</td><td class="num">' + r[3](r[1]) + '</td><td class="num"><b>' + r[3](r[2]) + '</b></td><td class="num"' + (good ? ' style="color:' + good + ';font-weight:600"' : '') + '>' + ds + '</td></tr>';
+      }).join('');
+    }
     function drawRows() {
       g('rows').innerHTML = S.rows.map(function (r, i) {
         var opts = Object.keys(FREQ).map(function (k) { return '<option value="' + k + '"' + (r.f === k ? ' selected' : '') + '>' + FREQ[k][0] + '</option>'; }).join('');
@@ -2148,6 +2388,13 @@
       g('reset').addEventListener('click', function () { S = starter(); save(); fill(); drawRows(); render(); });
       g('print').addEventListener('click', printReport);
       g('pdf').addEventListener('click', downloadPdf);
+      g('wi-in').addEventListener('input', function (e) { var k = e.target.dataset.wi; if (!k) return; S.wi = S.wi || {}; S.wi[k] = e.target.value; save(); renderWi(); });
+      g('wi-clear').addEventListener('click', function () { S.wi = {}; save(); fill(); renderWi(); });
+      g('wi-apply').addEventListener('click', function () {
+        var sc = scenario(); if (!sc.any) { banner('Type a what-if number first.', 'err'); return; }
+        if (!confirm('Replace your real numbers with the what-if numbers? Your current numbers are saved only on this device.')) return;
+        S = sc.s; S.wi = {}; S.starter = false; save(); fill(); drawRows(); render();
+      });
     }
     function tile(v, label, note, color) { return '<div class="stat"><b' + (color ? ' style="color:' + color + '"' : '') + '>' + v + '</b><span>' + label + (note ? '<br>' + note : '') + '</span></div>'; }
 
@@ -2198,6 +2445,7 @@
     }
     function render() {
       var o = calc(S);
+      renderWi();
       S.rows.forEach(function (r, i) { var c = g('y' + i); if (c) c.textContent = usd0(n(r.a) * (FREQ[r.f] ? FREQ[r.f][1] : 1)); });
       g('total').textContent = usd0(o.annual);
       g('starter').hidden = !S.starter;
@@ -2471,9 +2719,16 @@
       });
     }
     function cloneJ(o) { return JSON.parse(JSON.stringify(o)); }
-    function defaultPrices() { var asm = STARTER.map(function (a) { return cloneJ(a); }); return { labor: 150, markup: 0, cont: 0, dump: 150, travel: 150, cash: 10, card: 3, valid: 30, oos: 20, fu: 7, submk: 15, pay: [{ n: 'Deposit to start', pct: 30 }, { n: 'Rough-in complete', pct: 40 }, { n: 'Final completion', pct: 30 }], follow: [], frame: defaultFrame(), asm: asm, bundles: defaultBundles(asm), hist: [] }; }
+    // Ready-made lines for the Included / Not included boxes. They only reach a quote when tapped.
+    function defaultSnips() {
+      return {
+        inc: ['Labor and materials for the work listed on this estimate', 'Cleanup and haul-away of job debris'],
+        exc: ['Permit and inspection fees', 'Repair of hidden rot, mold or damage found after opening walls or floors', 'Ledge or rock excavation', 'Testing or removal of asbestos or lead', 'Painting and finish touch-up']
+      };
+    }
+    function defaultPrices() { var asm = STARTER.map(function (a) { return cloneJ(a); }); return { labor: 150, markup: 0, cont: 0, min: 0, snips: defaultSnips(), cos: {}, dump: 150, travel: 150, cash: 10, card: 3, valid: 30, oos: 20, fu: 7, submk: 15, pay: [{ n: 'Deposit to start', pct: 30 }, { n: 'Rough-in complete', pct: 40 }, { n: 'Final completion', pct: 30 }], follow: [], frame: defaultFrame(), asm: asm, bundles: defaultBundles(asm), hist: [] }; }
     function freshActual() { return { g: {}, extra: '', note: '', done: false }; }
-    function freshState() { return { estId: '', job: { customer: '', job: '', address: '', date: todayStr(), notes: '', state: 'NH' }, items: [], takeoff: { file: '', cal: {}, meas: [] }, posted: null, actual: freshActual(), kind: 'estimate', co: { ref: '', approved: '' }, fid: '', baseName: 'Good', tiers: [], pick: 0, pay: { on: false, rows: null }, sched: { start: '', crew: '', hpd: 8, onQuote: false }, sent: '', photos: [] }; }
+    function freshState() { return { estId: '', job: { customer: '', job: '', address: '', date: todayStr(), notes: '', state: 'NH' }, inc: '', exc: '', noMin: false, items: [], takeoff: { file: '', cal: {}, meas: [] }, posted: null, actual: freshActual(), kind: 'estimate', co: { ref: '', approved: '' }, fid: '', baseName: 'Good', tiers: [], pick: 0, pay: { on: false, rows: null }, sched: { start: '', crew: '', hpd: 8, onQuote: false, early: '' }, sent: '', photos: [] }; }
     function fixState(s) {
       if (!s || !Array.isArray(s.items)) return freshState();
       if (!s.job) s.job = freshState().job;
@@ -2482,8 +2737,9 @@
       if (!s.actual || typeof s.actual !== 'object') s.actual = freshActual();
       if (!s.actual.g) s.actual.g = {};
       var f = freshState();
-      ['kind', 'co', 'fid', 'baseName', 'tiers', 'pick', 'pay', 'sched', 'sent', 'photos'].forEach(function (k) { if (s[k] == null) s[k] = f[k]; });
+      ['kind', 'co', 'fid', 'baseName', 'tiers', 'pick', 'pay', 'sched', 'sent', 'photos', 'inc', 'exc', 'noMin'].forEach(function (k) { if (s[k] == null) s[k] = f[k]; });
       if (!Array.isArray(s.tiers)) s.tiers = []; if (!Array.isArray(s.photos)) s.photos = [];
+      if (!s.sched.early) s.sched.early = '';
       if (s.pick > s.tiers.length) s.pick = 0;
       return s;
     }
@@ -2501,6 +2757,8 @@
       if (!Array.isArray(p.bundles)) p.bundles = defaultBundles(p.asm);
       p.bundles.forEach(function (b) { if (!Array.isArray(b.items)) b.items = []; });
       if (!Array.isArray(p.hist)) p.hist = [];
+      if (!p.snips || !Array.isArray(p.snips.inc) || !Array.isArray(p.snips.exc)) p.snips = defaultSnips();
+      if (!p.cos || typeof p.cos !== 'object') p.cos = {};
       if (!Array.isArray(p.follow)) p.follow = [];
       if (!Array.isArray(p.pay) || !p.pay.length) p.pay = d.pay;
       return p;
@@ -2557,8 +2815,12 @@
       c.cont = c.sub * num(P.cont) / 100;
       // Out of state (MA, VT, ME): add the surcharge to the total. The customer never sees it; it is folded into the Labor amount on the quote and portal.
       c.oos = S.job.state && S.job.state !== 'NH' ? round2((c.sub + c.cont) * num(P.oos) / 100) : 0;
-      c.laborShown = c.Labor + c.oos;
       c.total = round2(c.sub + c.cont + c.oos);
+      // Minimum job charge (estimates only): tops a small job up. Like the surcharge it rides inside Labor for the customer.
+      var floor = S.kind !== 'change' && !S.noMin ? num(P.min) : 0;
+      c.minAdd = floor > 0 && c.sub > 0 && c.total < floor ? round2(floor - c.total) : 0;
+      c.total = round2(c.total + c.minAdd);
+      c.laborShown = c.Labor + c.oos + c.minAdd;
       c.cash = round2(c.total * (1 - num(P.cash) / 100));
       c.card = round2(c.total * (1 + num(P.card) / 100));
       c.donation = round2(c.total * 0.10);
@@ -2584,7 +2846,11 @@
           '<label>Job state</label><div class="bar" id="e-j-state" style="margin:0">' + ['NH', 'MA', 'VT', 'ME'].map(function (s) { return '<button class="alt small" data-state="' + s + '" style="min-width:56px">' + s + '</button>'; }).join('') + '<span class="muted" id="e-j-statenote"></span></div>' +
           '<label>This document is a</label><div class="bar" id="e-j-kind" style="margin:0"><button class="alt small" data-kind="estimate">Estimate</button><button class="alt small" data-kind="change">Change order</button><button class="alt small" id="e-newco" title="Start a change order for this customer and job">+ New change order from this</button></div>' +
           '<div class="grid2" id="e-co-row" hidden><div><label>What this changes</label><input id="e-co-ref" placeholder="e.g. Master bath tile, add a niche"></div><div><label>Customer approved on</label><input id="e-co-appr" type="date"></div></div>' +
-          '<label>Scope notes (shown on the quote)</label><textarea id="e-j-notes" style="min-height:50px" placeholder="What is included, what is not"></textarea></section>' +
+          '<label>Scope notes (shown on the quote)</label><textarea id="e-j-notes" style="min-height:50px" placeholder="Describe the project"></textarea>' +
+          '<div class="grid2">' + ['inc', 'exc'].map(function (k) {
+            return '<div><label>' + (k === 'inc' ? 'Included' : 'Not included') + ' (one per line)</label><textarea id="e-j-' + k + '" style="min-height:90px"></textarea><div id="e-snip-' + k + '" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"></div></div>';
+          }).join('') + '</div>' +
+          '<p class="muted">Both lists print on the quote and show in the customer portal when you add the estimate to a job. Tap a saved line to add it. <i>Save my lines</i> keeps what you typed for next time. Have a lawyer look over wording you rely on.</p></section>' +
         '<section class="card"><h2>Quick add from a work type</h2><div class="rowf">' +
           '<div style="flex:2 1 220px"><label>Work type</label><select id="e-qa-asm"></select></div>' +
           '<div><label id="e-qa-lbl">Quantity</label><input id="e-qa-qty" type="number" min="0" step="any"></div>' +
@@ -2638,7 +2904,8 @@
         '<section class="card"><h2>Line items</h2><div class="tblwrap"><table id="e-items"><thead><tr><th style="width:105px">Type</th><th>Description</th><th style="width:80px" class="num">Qty</th><th style="width:60px">Unit</th><th style="width:95px" class="num">Unit price</th><th style="width:100px" class="num">Total</th><th style="width:36px"></th></tr></thead><tbody></tbody></table></div>' +
           '<div class="bar" style="margin-top:10px"><button class="alt small" data-add="Labor">+ Labor</button><button class="alt small" data-add="Material">+ Material</button><button class="alt small" data-add="Dump">+ Dump</button><button class="alt small" data-add="Travel">+ Travel</button><button class="alt small" data-add="Other">+ Other</button></div>' +
           '<p class="muted">A labor line with a blank unit price uses the labor rate from the Price list.</p></section>' +
-        '<section class="card"><h2>Totals</h2><div class="totals" id="e-totals"></div></section>' +
+        '<section class="card"><h2>Totals</h2><div class="totals" id="e-totals"></div>' +
+          '<div id="e-minrow" style="margin-top:8px" hidden><label class="show" style="font-size:13px"><input type="checkbox" id="e-nomin"> Skip the minimum job charge on this one</label><div class="muted" id="e-minnote"></div></div></section>' +
         '<section class="card" id="e-pm-card"><h2>Profit meter</h2><div id="e-pm"></div></section>' +
         '<section class="card" id="e-mat-card"><h2>Material list</h2><div id="e-mat"></div>' +
           '<div class="bar" style="margin-top:10px"><button class="alt small" id="e-mat-copy">Copy list</button><button class="alt small" id="e-mat-print">Print list</button></div>' +
@@ -2671,6 +2938,7 @@
           '<div><label>Labor rate ($/hr)</label><input id="e-r-labor" type="number" min="0" step="any"></div>' +
           '<div><label>Material markup %</label><input id="e-r-markup" type="number" min="0" step="any"></div>' +
           '<div><label>Contingency % on subtotal</label><input id="e-r-cont" type="number" min="0" step="any"></div>' +
+          '<div><label>Minimum job charge ($, 0 = off)</label><input id="e-r-min" type="number" min="0" step="any"></div>' +
           '<div><label>Default dump fee ($)</label><input id="e-r-dump" type="number" min="0" step="any"></div>' +
           '<div><label>Default travel ($)</label><input id="e-r-travel" type="number" min="0" step="any"></div>' +
           '<div><label>Cash discount %</label><input id="e-r-cash" type="number" min="0" step="any"></div>' +
@@ -2712,12 +2980,13 @@
       '</div>' +
       '<div id="e-sec-results" hidden>' +
         '<section class="card"><h2>Quotes waiting on an answer</h2><div id="e-fulist"></div></section>' +
+        '<section class="card"><h2>Work booked and crew capacity</h2><div id="e-cap"></div></section>' +
         '<section class="card"><h2>Estimate vs actual</h2><div id="e-rs"></div></section>' +
         '<section class="card"><h2>What finished jobs say</h2><div id="e-learn"></div></section>' +
       '</div>' +
 
       '<div id="e-sec-quote" hidden>' +
-        '<section class="card"><div class="bar"><label class="show" style="font-size:13px"><input type="checkbox" id="e-q-detail"> Show every line item</label><button class="go" id="e-q-print">Print / save as PDF</button><button class="alt" id="e-q-copy">Copy quote text</button></div></section>' +
+        '<section class="card"><div class="bar"><label class="show" style="font-size:13px"><input type="checkbox" id="e-q-detail"> Show every line item</label><button class="go" id="e-q-pdf">Download PDF</button><button class="alt" id="e-q-print">Print</button><button class="alt" id="e-q-copy">Copy quote text</button></div></section>' +
         '<section class="card"><h2>Quote options (Good / Better / Best)</h2><div id="e-opt"></div></section>' +
         '<section class="card"><h2>Payment schedule</h2><div id="e-pay"></div></section>' +
         '<section class="card"><h2>Time on site</h2><div id="e-sch"></div></section>' +
@@ -2779,7 +3048,7 @@
     }
     function renderResults() {
       var box = $e('rs'); if (!box) return;
-      renderFuList();
+      renderFuList(); renderCap();
       var G = groupsOf(), A = S.actual;
       if (!G.length) { box.innerHTML = '<div class="muted">Build or open an estimate first. After the job, come back here and type what it really took.</div>'; renderLearn(); return; }
       box.innerHTML = '<p class="muted">Job: <b>' + esc([S.job.customer, S.job.job].filter(Boolean).join(' - ') || 'Untitled estimate') + '</b>. Type what the job really took. Leave a box blank if you did not track it.</p>' +
@@ -2791,7 +3060,7 @@
             '<td class="num">' + fm(g.em) + '</td><td><input data-ra="m" type="number" min="0" step="any" class="num" value="' + esc(a.m == null ? '' : a.m) + '"></td><td data-vm></td></tr>';
         }).join('') +
         '<tr><td>Dump, travel, other</td><td></td><td></td><td></td><td></td><td class="num">' + fm(extraEst()) + '</td><td><input data-ra="x" type="number" min="0" step="any" class="num" value="' + esc(A.extra == null ? '' : A.extra) + '"></td><td data-vx></td></tr>' +
-        '</tbody></table></div><div id="e-rs-sum" style="margin-top:10px"></div>' +
+        '</tbody></table></div><div id="e-rs-sum" style="margin-top:10px"></div>' + impHtml() + purHtml() +
         '<label>Notes (what went wrong or right)</label><textarea id="e-rs-note" style="min-height:50px" placeholder="e.g. Subfloor was rotten, added a day">' + esc(A.note || '') + '</textarea>' +
         '<div class="bar" style="margin-top:10px"><button class="alt" id="e-rs-save">Save actuals with this estimate</button><button class="go" id="e-rs-rec">Record as a finished job (learn from it)</button></div>' +
         '<p class="muted">Recording adds this job to the history below. Re-recording the same job replaces its entry instead of counting it twice. Units come from the Quick add or bundle that made the line, so a line you added by hand is not learned from.</p>' +
@@ -2853,7 +3122,9 @@
       if (!A.hid) A.hid = uid();
       var entry = { id: A.hid, name: [S.job.customer, S.job.job].filter(Boolean).join(' - ') || 'Untitled', date: S.job.date || '', groups: gs };
       P.hist = P.hist.filter(function (h) { return h.id !== entry.id; }); P.hist.unshift(entry); P.hist = P.hist.slice(0, 60);
-      A.done = true; savePrices(); saveDraft(); doSave(); renderResults(); toast('Recorded. The Price list can now learn from this job.');
+      A.done = true;
+      var ff = P.follow.filter(function (x) { return x.id === S.fid; })[0]; if (ff && ff.status === 'won') ff.fin = true;
+      savePrices(); saveDraft(); doSave(); renderResults(); toast('Recorded. The Price list can now learn from this job.');
     }
     // ----- bundles (Estimate tab) -----
     function bundleById(id) { return P.bundles.filter(function (b) { return b.id === id; })[0]; }
@@ -2946,7 +3217,14 @@
       if (c.addOn) h += '<div>Option add-on (' + esc(c.tier.name) + ')</div><div>' + fm(c.addOn) + '</div>';
       if (c.cont) h += '<div>Contingency (' + P.cont + '%)</div><div>' + fm(c.cont) + '</div>';
       if (c.oos) h += '<div class="muted">Out of state, ' + esc(S.job.state) + ' (+' + P.oos + '%). Internal: the customer sees it inside Labor</div><div class="muted">' + fm(c.oos) + '</div>';
+      if (c.minAdd) h += '<div class="muted">Minimum job charge (' + fm(num(P.min)) + '). Internal: the customer sees it inside Labor</div><div class="muted">' + fm(c.minAdd) + '</div>';
       h += '<div class="big">Total (check / ACH)</div><div class="big">' + fm(c.total) + '</div>';
+      var mr = $e('minrow');
+      if (mr) {
+        mr.hidden = !(num(P.min) > 0) || S.kind === 'change';
+        $e('nomin').checked = !!S.noMin;
+        $e('minnote').textContent = c.minAdd ? 'This job was under your minimum, so the price was raised to ' + fm(c.total) + '.' : '';
+      }
       h += '<div>Cash (' + P.cash + '% off)</div><div>' + fm(c.cash) + '</div>';
       h += '<div>Card (+' + P.card + '%)</div><div>' + fm(c.card) + '</div>';
       h += '<div class="muted">Donation to FLF, 10% of project cost (internal)</div><div class="muted">' + fm(c.donation) + '</div>';
@@ -2986,6 +3264,72 @@
           '<div>If paid cash (' + fm(c.cash) + ')</div><div>' + fm(cashProfit) + ' (' + round2(cashMargin) + '%)</div></div>' +
         (o.starter ? '<div style="margin-top:6px"><span class="pill warn">starter overhead</span> <span class="muted">The Overhead numbers are still placeholders, so this is a rough read.</span></div>' : '') +
         '<div class="muted" style="margin-top:6px">Internal only. Not shown on the quote.</div>';
+      renderCoMeter(box, o, c, cost);
+    }
+    // ----- the whole job: this estimate plus the change orders the customer approved -----
+    var CO = { key: '', items: null, err: '', busy: false };
+    function coKey() { return S.kind !== 'change' && S.posted && S.posted.cid ? S.posted.cid + '/' + S.posted.jid : ''; }
+    function normDesc(t) { return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase().substring(0, 60); }
+    function coFetch(key, cid) {
+      CO = { key: key, items: null, err: '', busy: true };
+      call('getCustomer', { id: cid }).then(function (d) {
+        if (CO.key !== key) return;
+        CO.busy = false;
+        if (d && d.ok) CO.items = d.items || []; else CO.err = (d && d.error) || 'Could not read the portal job.';
+        renderProfit();
+      });
+    }
+    function renderCoMeter(box, o, c, cost) {
+      var key = coKey(); if (!key) return;
+      var wrap = document.createElement('div');
+      wrap.style.cssText = 'margin-top:12px;border-top:1px solid var(--line);padding-top:10px';
+      box.appendChild(wrap);
+      var head = '<b>Whole job, with change orders</b> <button class="alt small" data-corefresh style="width:auto;font-size:12px">Refresh</button>';
+      if (CO.key !== key) coFetch(key, S.posted.cid);
+      if (CO.busy) { wrap.innerHTML = head + '<div class="muted">Reading the portal job&hellip;</div>'; return; }
+      if (CO.err) { wrap.innerHTML = head + '<div class="muted">' + esc(CO.err) + '</div>'; return; }
+      var jid = S.posted.jid, pool = [];
+      (P.cos[key] || []).forEach(function (r) {
+        var rc = num(r.hrs) * o.costHr + num(r.mat) + num(r.other);
+        (r.lines || []).forEach(function (l) { pool.push({ d: l.d, a: num(l.a), cost: r.price > 0 ? rc * num(l.a) / r.price : 0, used: false }); });
+      });
+      var ok = 0, wait = 0, base = 0, known = 0, knownCost = 0;
+      (CO.items || []).forEach(function (i) {
+        if (i.job !== jid || !i.visible) return;
+        var amt = num(i.amount);
+        if (!/change/i.test(i.type || '')) { base += amt; return; }
+        if (!i.approved) { wait += amt; return; }
+        ok += amt;
+        for (var n = 0; n < pool.length; n++) {
+          if (!pool[n].used && pool[n].d === normDesc(i.description) && Math.abs(pool[n].a - amt) < 0.005) { pool[n].used = true; known += amt; knownCost += pool[n].cost; break; }
+        }
+      });
+      var h = head;
+      if (!ok) h += '<div class="muted">No approved change orders on this job yet.' + (wait ? ' ' + fm(wait) + ' is waiting for the customer.' : '') + '</div>';
+      else {
+        var price = c.total + known, all = cost + knownCost, profit = price - all, margin = price > 0 ? profit / price * 100 : 0, target = o.profitPct;
+        var color = margin >= target ? 'var(--ok)' : profit > 0 ? '#b4691f' : 'var(--red)';
+        h += '<div style="margin:6px 0"><b style="font-size:22px;color:' + color + '">' + round2(margin) + '%</b> <b style="color:' + color + '">' + fm(profit) + '</b> profit on ' + fm(price) + ' (' + (margin >= target ? 'on target' : profit > 0 ? 'below your ' + round2(target) + '% target' : 'losing money') + ')</div>' +
+          '<div class="totals"><div>This estimate</div><div>' + fm(c.total) + '</div><div>Approved change orders counted</div><div>' + fm(known) + '</div><div>Your cost, both together</div><div>' + fm(all) + '</div></div>';
+        if (ok - known > 0.005) h += '<div class="muted"><b>Left out:</b> ' + fm(ok - known) + ' of approved change orders has no cost on record (typed in by hand, or added before this update).</div>';
+        if (wait) h += '<div class="muted">Waiting for the customer: ' + fm(wait) + ' (not counted).</div>';
+      }
+      if (base && Math.abs(base - c.total) > 1) h += '<div class="muted">Note: the original lines in the portal add up to ' + fm(base) + ', not ' + fm(c.total) + '.</div>';
+      wrap.innerHTML = h;
+    }
+    // Remembers what a posted change order costs, inside the price list so it follows you between devices.
+    function recordCo(cid, jid, label, L) {
+      var f = calc(), s = costSplit(), key = cid + '/' + jid;
+      var rec = { when: todayStr(), price: f.total, hrs: round2(s.hrs * f.lf), mat: round2(s.mat * f.mf), other: round2(s.other + f.addOn),
+        lines: L.map(function (r) { return { d: normDesc(label + r[0] + (r[1] && r[1].indexOf('hrs') > 0 ? ' (' + r[1] + ')' : '')), a: r[2] }; }) };
+      (P.cos[key] || (P.cos[key] = [])).push(rec);
+      // the price list has a size limit, so the oldest records go first
+      var all = function () { var out = []; Object.keys(P.cos).forEach(function (k) { P.cos[k].forEach(function (r) { out.push({ k: k, r: r }); }); }); return out.sort(function (a, b) { return a.r.when < b.r.when ? -1 : a.r.when > b.r.when ? 1 : 0; }); };
+      var list = all();
+      while (list.length > 1 && (list.length > 25 || JSON.stringify(P).length > 42000)) {
+        var x = list.shift(); P.cos[x.k].splice(P.cos[x.k].indexOf(x.r), 1); if (!P.cos[x.k].length) delete P.cos[x.k];
+      }
+      savePrices(); CO.key = '';
     }
     // ----- material list (Material lines only, for buying) -----
     function matRows() { return S.items.filter(function (i) { return i.cat === 'Material'; }); }
@@ -3037,10 +3381,88 @@
       $$('#e-sec-estimate > section:first-of-type h2').forEach(function (h) { h.textContent = S.kind === 'change' ? 'Job (change order)' : 'Job'; });
       $$('#e-j-state [data-state]').forEach(function (b) { b.className = b.dataset.state === S.job.state ? 'go small' : 'alt small'; });
       $e('j-statenote').textContent = S.job.state !== 'NH' ? '+' + P.oos + '% added to the total, hidden inside Labor for the customer.' : '';
-      subInit(); renderAsmSelect(); renderBundleSelect(); renderItems(); renderTotals(); renderSaved(); frInit(); frRender();
+      subInit(); renderScope(); renderAsmSelect(); renderBundleSelect(); renderItems(); renderTotals(); renderSaved(); frInit(); frRender();
       var n = S.items.filter(function (i) { return i.starter; }).length, b = $e('starter');
       b.hidden = !n;
       b.textContent = n ? n + ' line' + (n === 1 ? ' uses' : 's use') + ' starter placeholder prices. Check them in the Price list, then edit the line (or delete and re-add it) before sending a quote.' : '';
+    }
+
+    // ----- included / not included -----
+    function scopeLines(t) { return String(t || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean); }
+    function renderScope() {
+      ['inc', 'exc'].forEach(function (k) {
+        var ta = $e('j-' + k); if (!ta) return;
+        if (ta.value !== (S[k] || '')) ta.value = S[k] || '';
+        var have = scopeLines(S[k]).map(function (x) { return x.toLowerCase(); });
+        $e('snip-' + k).innerHTML = P.snips[k].map(function (t, i) {
+          var used = have.indexOf(t.toLowerCase()) >= 0;
+          return '<span style="display:inline-flex;max-width:100%"><button class="alt small" data-snip="' + i + '" style="width:auto;text-align:left;font-size:12px"' + (used ? ' disabled' : '') + '>' + (used ? '&#10003; ' : '+ ') + esc(t) + '</button><button class="alt small" data-snipx="' + i + '" style="width:auto;font-size:12px" title="Remove this saved line">&times;</button></span>';
+        }).join('') + '<button class="alt small" data-snipsave style="width:auto;font-size:12px">Save my lines</button>';
+      });
+    }
+    function wireScope() {
+      ['inc', 'exc'].forEach(function (k) {
+        $e('j-' + k).addEventListener('input', function (e) { S[k] = e.target.value; saveDraft(); renderQuote(); });
+        $e('j-' + k).addEventListener('change', renderScope);
+        $e('snip-' + k).addEventListener('click', function (e) {
+          var b = e.target.closest('button'); if (!b) return;
+          if (b.hasAttribute('data-snip')) {
+            var t = P.snips[k][+b.getAttribute('data-snip')]; if (!t) return;
+            S[k] = scopeLines(S[k]).concat([t]).join('\n'); saveDraft(); renderQuote();
+          } else if (b.hasAttribute('data-snipx')) {
+            P.snips[k].splice(+b.getAttribute('data-snipx'), 1); savePrices();
+          } else if (b.hasAttribute('data-snipsave')) {
+            var seen = P.snips[k].map(function (x) { return x.toLowerCase(); }), added = 0;
+            scopeLines(S[k]).forEach(function (x) {
+              x = x.substring(0, 160);
+              if (seen.indexOf(x.toLowerCase()) < 0 && P.snips[k].length < 20) { P.snips[k].push(x); seen.push(x.toLowerCase()); added++; }
+            });
+            if (added) savePrices();
+            toast(added ? 'Saved ' + added + ' line' + (added === 1 ? '' : 's') + '.' : 'Nothing new to save.');
+          }
+          renderScope();
+        });
+      });
+      $e('nomin').addEventListener('change', function (e) { S.noMin = e.target.checked; saveDraft(); renderTotals(); renderQuote(); });
+    }
+    function scopeHtml() {
+      return [['Included', S.inc], ['Not included', S.exc]].map(function (p) {
+        var L = scopeLines(p[1]);
+        return L.length ? '<div style="margin-top:14px"><b>' + p[0] + '</b><ul style="margin:6px 0 0;padding-left:20px">' + L.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>' : '';
+      }).join('');
+    }
+    // ----- earliest start -----
+    function isoDay(d) { function p2(n) { return (n < 10 ? '0' : '') + n; } return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+    function mondayOf(d) { var m = new Date(d); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; }
+    // The first Monday after the booked work runs out (the same sum as the capacity card, leaving this quote out).
+    function suggestStart() {
+      var tot = 0, unk = 0, jobs = 0;
+      P.follow.forEach(function (f) {
+        if (f.status !== 'won' || f.fin || (S.fid && f.id === S.fid)) return;
+        jobs++; if (num(f.hrs) > 0) tot += num(f.hrs); else unk++;
+      });
+      var wk = weekHrsNow(), d = new Date(); d.setHours(12, 0, 0, 0);
+      d.setDate(d.getDate() + (wk > 0 ? Math.ceil(tot / wk * 7) : 0) + 1);
+      while (d.getDay() !== 1) d.setDate(d.getDate() + 1);
+      return { iso: isoDay(d), date: d, jobs: jobs, unk: unk, known: wk > 0 };
+    }
+    // The start week to promise on the quote: Monday of the chosen date, never one already past, never on a change order.
+    function startWeek() {
+      if (S.kind === 'change' || !S.sched.early || S.sched.early < todayStr()) return null;
+      return mondayOf(new Date(S.sched.early + 'T12:00:00'));
+    }
+    function startHtml() {
+      var m = startWeek();
+      return m ? '<p style="margin-top:14px"><b>Earliest available start</b><br>The week of ' + esc(longDate(isoDay(m))) + ', based on our current schedule.</p>' : '';
+    }
+    function earlyNote() {
+      var b = $e('early-note'); if (!b) return;
+      var g = suggestStart(), t;
+      if (!g.known) t = 'Fill in the Overhead tab so booked work can be counted. For now the suggestion is next Monday.';
+      else t = g.jobs ? 'Counts the labor hours of ' + g.jobs + ' won job' + (g.jobs === 1 ? '' : 's') + (g.unk ? ' (' + g.unk + ' with no hours typed, so the real date is later)' : '') + '.' : 'Nothing is marked Won in Results, so the suggestion is next Monday. Check your calendar.';
+      if (S.sched.early && S.sched.early < todayStr()) t = 'That date has passed, so it is left off the quote. ' + t;
+      if (S.kind === 'change') t = 'Change orders do not print a start date.';
+      b.textContent = t;
     }
 
     // ----- framing calculator (Estimate tab) -----
@@ -3108,7 +3530,7 @@
     }
 
     // ----- prices -----
-    var RATES = { 'r-labor': 'labor', 'r-markup': 'markup', 'r-cont': 'cont', 'r-dump': 'dump', 'r-travel': 'travel', 'r-cash': 'cash', 'r-card': 'card', 'r-valid': 'valid', 'r-oos': 'oos', 'r-fu': 'fu', 'r-submk': 'submk' };
+    var RATES = { 'r-labor': 'labor', 'r-markup': 'markup', 'r-cont': 'cont', 'r-min': 'min', 'r-dump': 'dump', 'r-travel': 'travel', 'r-cash': 'cash', 'r-card': 'card', 'r-valid': 'valid', 'r-oos': 'oos', 'r-fu': 'fu', 'r-submk': 'submk' };
     function fillPrices() {
       Object.keys(RATES).forEach(function (id) { $e(id).value = P[RATES[id]]; });
       fillFrame();
@@ -3445,9 +3867,9 @@
         S.items.forEach(function (it) { L.push([it.desc || it.cat, num(it.qty) + ' ' + (it.unit || ''), round2(lineTotal(it) * (it.cat === 'Labor' ? lf : it.cat === 'Material' ? c.mf : 1)), it.cat]); });
         if (addL) L.push(addL);
         if (c.cont) L.push(['Contingency (' + P.cont + '%)', '', round2(c.cont), 'Other']);
-        if (c.oos && !(c.rawLabor > 0)) L.push(['Labor', '', round2(c.oos), 'Labor']);
+        if ((c.oos || c.minAdd) && !(c.rawLabor > 0)) L.push(['Labor', '', round2(c.oos + c.minAdd), 'Labor']);
       } else {
-        if (c.laborShown) L.push(['Labor', round2(c.hours) + ' hrs', round2(c.laborShown), 'Labor']);
+        if (c.laborShown) L.push(['Labor', c.hours ? round2(c.hours) + ' hrs' : '', round2(c.laborShown), 'Labor']);
         if (c.Dump) L.push(['Dump', '', round2(c.Dump), 'Dump']);
         if (c.Material) L.push(['Materials', '', round2(c.Material), 'Material']);
         if (c.Travel) L.push(['Travel', '', round2(c.Travel), 'Travel']);
@@ -3522,9 +3944,9 @@
         '<table><thead><tr><th>Description</th><th>Qty</th><th class="r">Amount</th></tr></thead><tbody>' +
         (L.length ? L.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td><td class="r">' + fm(r[2]) + '</td></tr>'; }).join('') : '<tr><td colspan="3" class="muted">No line items yet.</td></tr>') +
         '<tr class="total"><td colspan="2">Total (check / ACH)' + (S.tiers.length && S.pick ? ' - ' + esc(pickName()) : '') + '</td><td class="r">' + fm(c.total) + '</td></tr></tbody></table>' +
-        optionsHtml() +
+        optionsHtml() + scopeHtml() +
         '<p style="margin-top:14px"><b>Payment options</b><br>Check or ACH: ' + fm(c.total) + ' &middot; Cash: ' + fm(c.cash) + ' (' + P.cash + '% off) &middot; Card: ' + fm(c.card) + ' (+' + P.card + '% processing)</p>' +
-        payHtml(c) + schedHtml(c) + photosHtml() + coHtml() +
+        payHtml(c) + startHtml() + schedHtml(c) + photosHtml() + coHtml() +
         '<p class="muted">Financing may be available through our partner, Enhancify. Check your rate at flfconstruction.com/pricing.html. This estimate is based on the scope described above; changes to the scope may change the price.</p>';
     }
     function handoffText() {
@@ -3575,8 +3997,12 @@
         '<div><label>Hours per person per day</label><input id="e-sch-hpd" type="number" min="1" step="any" value="' + esc(S.sched.hpd) + '"></div></div>' +
         '<div id="e-sch-out" style="margin-top:8px"></div>' +
         '<div class="bar" style="margin-top:8px"><label class="show" style="font-size:13px"><input type="checkbox" id="e-sch-on"' + (S.sched.onQuote ? ' checked' : '') + '> Show the time on the quote</label><button class="alt small" id="e-sch-ics">Download calendar file (.ics)</button></div>' +
-        '<p class="muted">Working days only (Monday to Friday). Crew size left blank uses the people count from the Overhead tab. Opening the .ics file adds the job to your calendar as an all-day event.</p>';
-      schedOut();
+        '<p class="muted">Working days only (Monday to Friday). Crew size left blank uses the people count from the Overhead tab. Opening the .ics file adds the job to your calendar as an all-day event.</p>' +
+        '<div class="rowf" style="margin-top:10px"><div><label>Earliest start to show on the quote</label><input id="e-sch-early" type="date" value="' + esc(S.sched.early) + '"></div>' +
+        '<div class="fix"><button class="alt" id="e-sch-use">Use ' + esc(fmtD(suggestStart().date)) + '</button></div></div>' +
+        '<p class="muted" id="e-early-note" style="margin-top:4px"></p>' +
+        '<p class="muted">The quote says <i>the week of</i> that date. Leave it blank to say nothing about timing.</p>';
+      schedOut(); earlyNote();
     }
     function schedOut() {
       var s = schedInfo(calc()), b = $e('sch-out'); if (!b) return;
@@ -3648,9 +4074,9 @@
     function markSent() {
       if (!S.items.length) { banner('Build the estimate first.', 'err'); return; }
       if (!S.fid) S.fid = uid();
-      var c = calc(), e = { id: S.fid, name: (isCO() ? 'Change order: ' : '') + ([S.job.customer, S.job.job].filter(Boolean).join(' - ') || 'Untitled'), customer: S.job.customer || '', job: S.job.job || '', total: c.total, sent: todayStr(), status: 'open', vu: validUntil() };
+      var c = calc(), e = { id: S.fid, name: (isCO() ? 'Change order: ' : '') + ([S.job.customer, S.job.job].filter(Boolean).join(' - ') || 'Untitled'), customer: S.job.customer || '', job: S.job.job || '', total: c.total, hrs: round2(c.hours), sent: todayStr(), status: 'open', vu: validUntil() };
       P.follow = [e].concat(P.follow.filter(function (x) { return x.id !== e.id; })).slice(0, 120);
-      S.sent = e.sent; saveDraft(); savePrices(); renderFollow(); renderFuList(); toast('Marked as sent. It shows up in the Results tab.');
+      S.sent = e.sent; saveDraft(); savePrices(); renderFollow(); renderFuList(); renderCap(); toast('Marked as sent. It shows up in the Results tab.');
     }
     function followText(f) {
       var first = (f.customer || '').split(/\s+/)[0] || 'there';
@@ -3673,6 +4099,114 @@
           '<td style="white-space:nowrap"><button class="alt small" data-fa="copy">Copy follow-up</button> <select data-fwhy title="Why? (optional, saved when you click Won or Lost)" style="width:auto;padding:3px">' + WHY.map(function (w) { return '<option value="' + esc(w) + '">' + (w ? esc(w) : 'Why? (optional)') + '</option>'; }).join('') + '</select> <button class="go small" data-fa="won">Won</button> <button class="alt small" data-fa="lost">Lost</button> <button class="small danger" data-fa="rm" title="Remove">&times;</button></td></tr>';
       }).join('') + '</tbody></table></div>' : '<div class="muted">No quotes waiting. After you send one, click <i>Mark quote as sent today</i> on the Quote tab.</div>') +
         (dec ? '<div style="margin-top:10px"><b>Won ' + won.length + ' of ' + dec + ' decided quotes (' + Math.round(won.length / dec * 100) + '%)</b>, ' + fm(wonTotal) + ' won. <button class="alt small" data-fa="clear">Clear decided quotes</button>' + whyLine(lost, 'Why you lost') + whyLine(won, 'Why you won') + '</div>' : '');
+    }
+    // ----- work booked and crew capacity (won quotes that are not finished yet) -----
+    function weekHrsNow() { var r = window.__ohResult && window.__ohResult(); return r && r.ok ? num(r.weekHrs) : 0; }
+    function renderCap() {
+      var box = $e('cap'); if (!box) return;
+      var won = P.follow.filter(function (f) { return f.status === 'won' && !f.fin; }), fin = P.follow.filter(function (f) { return f.status === 'won' && f.fin; });
+      var open = P.follow.filter(function (f) { return f.status === 'open'; });
+      var tot = 0, unk = 0, openH = 0;
+      won.forEach(function (f) { if (num(f.hrs) > 0) tot += num(f.hrs); else unk++; });
+      open.forEach(function (f) { openH += num(f.hrs); });
+      var wk = weekHrsNow(), h = '';
+      if (!won.length) h += '<div class="muted">Nothing on the books yet. When you click <i>Won</i> on a quote above, its labor hours show up here.</div>';
+      else {
+        h += '<div class="tblwrap"><table><thead><tr><th>Job</th><th style="width:110px" class="num">Labor hrs</th><th></th></tr></thead><tbody>' + won.map(function (f) {
+          return '<tr data-fid="' + esc(f.id) + '"><td>' + esc(f.name) + '<br><span class="muted">quoted ' + esc(f.sent) + '</span></td><td><input data-chr type="number" min="0" step="any" class="num" placeholder="hrs" value="' + esc(num(f.hrs) > 0 ? f.hrs : '') + '"></td><td style="white-space:nowrap"><button class="alt small" data-cfin title="This job is done, take its hours off the books">Finished</button></td></tr>';
+        }).join('') + '</tbody></table></div>';
+        h += '<div class="totals" style="margin-top:10px"><div>Booked labor hours</div><div>' + round2(tot) + (unk ? ' (' + unk + ' job' + (unk === 1 ? '' : 's') + ' with no hours typed yet)' : '') + '</div>';
+        if (wk > 0) {
+          var weeks = tot / wk, free = new Date(); free.setDate(free.getDate() + Math.ceil(weeks * 7));
+          h += '<div>Crew billable hours a week (Overhead tab)</div><div>' + round2(wk) + '</div><div class="big">Weeks of work booked</div><div class="big">' + round2(weeks) + '</div><div>Crew is free around</div><div>' + free.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) + '</div>';
+          if (openH > 0) h += '<div>If every waiting quote is won, add</div><div>' + round2(openH / wk) + ' weeks</div>';
+        } else h += '<div>Crew hours a week</div><div>Fill in the Overhead tab</div>';
+        h += '</div>';
+      }
+      if (fin.length) h += '<details style="margin-top:8px"><summary class="muted">Finished jobs (' + fin.length + ')</summary>' + fin.map(function (f) { return '<div data-fid="' + esc(f.id) + '" style="display:flex;gap:8px;align-items:center;padding:3px 0"><span style="flex:1">' + esc(f.name) + '</span><button class="alt small" data-cun>Put back</button></div>'; }).join('') + '</details>';
+      h += '<p class="muted">Hours come from each quote when you click <i>Mark quote as sent</i>. Quotes sent before this update have no hours: type them in. <i>Finished</i> happens by itself when you record the job as finished.</p>';
+      box.innerHTML = h;
+    }
+    // ----- fill actuals from the time portal (CSV) and from logged purchases -----
+    var TP = { jobs: [], sel: 0, msg: '' }, PUR = { key: '', data: null, msg: '' };
+    function parseCsv(t) {
+      var rows = [], row = [], f = '', q = false, i, ch;
+      for (i = 0; i < t.length; i++) {
+        ch = t.charAt(i);
+        if (q) { if (ch === '"') { if (t.charAt(i + 1) === '"') { f += '"'; i++; } else q = false; } else f += ch; }
+        else if (ch === '"') q = true;
+        else if (ch === ',') { row.push(f); f = ''; }
+        else if (ch === '\n' || ch === '\r') { if (ch === '\r' && t.charAt(i + 1) === '\n') i++; row.push(f); f = ''; rows.push(row); row = []; }
+        else f += ch;
+      }
+      if (f !== '' || row.length) { row.push(f); rows.push(row); }
+      return rows;
+    }
+    function impLoad(text) {
+      var rows = parseCsv(text).filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });
+      if (rows.length < 2) { TP = { jobs: [], sel: 0, msg: 'That file has no rows.' }; renderResults(); return; }
+      var hd = rows[0].map(function (c) { return String(c).trim().toLowerCase(); }), jc = hd.indexOf('job'), hc = -1;
+      hd.forEach(function (c, i) { if (hc < 0 && c.indexOf('hours') >= 0) hc = i; });
+      if (jc < 0 || hc < 0) { TP = { jobs: [], sel: 0, msg: 'Could not find a Job column and an Hours column. Download the Entries tab (or Totals by job) from the time portal sheet.' }; renderResults(); return; }
+      var m = {}, order = [];
+      rows.slice(1).forEach(function (r) {
+        var name = String(r[jc] || '').trim(), hrs = parseFloat(r[hc]);
+        if (!name || !isFinite(hrs)) return;
+        var k = name.toLowerCase(); if (!m[k]) { m[k] = { name: name, hrs: 0 }; order.push(k); }
+        m[k].hrs += hrs;
+      });
+      var jobs = order.map(function (k) { return m[k]; });
+      var jn = String(S.job.job || '').trim().toLowerCase(), cn = String(S.job.customer || '').trim().toLowerCase(), cw = (cn.split(/\s+/)[0] || ''), best = 0, bs = -1;
+      jobs.forEach(function (x, i) {
+        var n = x.name.toLowerCase(), sc = 0;
+        if (jn && (n.indexOf(jn) >= 0 || jn.indexOf(n) >= 0)) sc += 2;
+        if (cn && n.indexOf(cn) >= 0) sc += 2; else if (cw.length > 2 && n.indexOf(cw) >= 0) sc += 1;
+        if (sc > bs) { bs = sc; best = i; }
+      });
+      TP = { jobs: jobs, sel: best, msg: jobs.length ? 'Found ' + jobs.length + ' job' + (jobs.length === 1 ? '' : 's') + ' with hours. Pick this estimate\'s job and click Use these hours.' : 'No hours found in that file.' };
+      renderResults();
+    }
+    function impHtml() {
+      return '<details id="e-imp" style="margin-top:12px"' + (TP.jobs.length || TP.msg ? ' open' : '') + '><summary><b>Fill actual hours from the time portal</b></summary>' +
+        '<p class="muted">In the time-portal Google Sheet, open the Entries tab (or Totals by job) and choose File, Download, CSV. Pick that file here. The real hours are spread across the work types in proportion to the estimate, so fix any one by hand if you tracked it separately.</p>' +
+        '<div class="bar"><input type="file" id="e-imp-file" accept=".csv,text/csv,.txt" style="max-width:260px">' +
+        (TP.jobs.length ? '<select id="e-imp-job" style="max-width:280px">' + TP.jobs.map(function (x, i) { return '<option value="' + i + '"' + (i === TP.sel ? ' selected' : '') + '>' + esc(x.name) + ' (' + round2(x.hrs) + ' hrs)</option>'; }).join('') + '</select><button class="alt small" id="e-imp-use">Use these hours</button>' : '') +
+        '</div><div class="muted">' + esc(TP.msg) + '</div></details>';
+    }
+    function impUse() {
+      var x = TP.jobs[+$e('imp-job').value]; if (!x) return;
+      var G = groupsOf().filter(function (g) { return g.eh > 0; }), sum = 0; G.forEach(function (g) { sum += g.eh; });
+      if (!(sum > 0)) { banner('This estimate has no labor hours to spread the real hours across.', 'err'); return; }
+      G.forEach(function (g) { (S.actual.g[g.k] || (S.actual.g[g.k] = {})).h = round2(x.hrs * g.eh / sum); });
+      S.actual.done = false; saveDraft(); renderResults(); toast(round2(x.hrs) + ' hours filled in from "' + x.name + '".');
+    }
+    function purHtml() {
+      var p = S.posted, key = p ? p.cid + '/' + p.jid : '', d = PUR.key === key ? PUR.data : null;
+      return '<details id="e-pur" style="margin-top:8px"' + (d || PUR.msg ? ' open' : '') + '><summary><b>Fill actual material cost from logged purchases</b></summary>' +
+        (p ? '<p class="muted">Reads the Material purchases you logged on the portal job this estimate was added to (Customers tab, on that job).</p><div class="bar"><button class="alt small" id="e-pur-load">Load purchases</button><button class="alt small" id="e-pur-use"' + (d ? '' : ' disabled') + '>Use these as the actual costs</button></div>' :
+          '<p class="muted">Add this estimate to a portal job first (Quote tab). Then log what you buy under <i>Material purchases</i> on that job in the Customers tab, and load it here.</p>') +
+        '<div class="muted">' + esc(PUR.msg) + '</div></details>';
+    }
+    function purLoad() {
+      var p = S.posted; if (!p) return;
+      call('getCustomer', { id: p.cid }).then(function (d) {
+        if (!d.ok) { PUR.msg = d.error || 'Could not load that customer.'; renderResults(); return; }
+        var mat = 0, mn = 0, oth = 0, on = 0;
+        (d.costs || []).forEach(function (c) { if (c.job !== p.jid) return; if (c.category === 'Material') { mat += c.amount; mn++; } else { oth += c.amount; on++; } });
+        PUR.key = p.cid + '/' + p.jid; PUR.data = (mn || on) ? { mat: round2(mat), mn: mn, oth: round2(oth), on: on } : null;
+        PUR.msg = PUR.data ? 'Found ' + mn + ' material purchase' + (mn === 1 ? '' : 's') + ' totaling ' + fm(mat) + (on ? ' and ' + on + ' dump or other cost' + (on === 1 ? '' : 's') + ' totaling ' + fm(oth) : '') + '.' : 'No purchases are logged on that job yet.';
+        renderResults();
+      });
+    }
+    function purUse() {
+      var D = PUR.data; if (!D) return;
+      var G = groupsOf().filter(function (g) { return g.em > 0; }), sum = 0; G.forEach(function (g) { sum += g.em; });
+      if (D.mat > 0) {
+        if (!(sum > 0)) { banner('This estimate has no material lines to spread the cost across.', 'err'); return; }
+        G.forEach(function (g) { (S.actual.g[g.k] || (S.actual.g[g.k] = {})).m = round2(D.mat * g.em / sum); });
+      }
+      if (D.oth > 0) S.actual.extra = D.oth;
+      S.actual.done = false; saveDraft(); renderResults(); toast('Actual material cost filled in from your purchases.');
     }
     function renderQuote() { $e('quote').innerHTML = quoteHtml(); $e('handoff').textContent = handoffText(); $e('hdr').textContent = fm(calc().total); }
 
@@ -3719,7 +4253,18 @@
           S.posted = { cid: cid, jid: jid, when: todayStr(), n: L.length }; saveDraft(); resetPostBtn();
           var pc = calc();   // remembered so the invoice form on that customer offers the total and each payment milestone
           lsSet('flfc_office_invoice_hint_v1', { cid: cid, jid: jid, total: pc.total, job: S.job.job || '', co: isCO(), when: todayStr(), rows: S.pay.on ? payRowsOf().map(function (r, i) { return { n: r.n, amt: payAmounts(pc.total)[i] }; }) : [] });
-          hmsg('Added ' + L.length + ' line item' + (L.length === 1 ? '' : 's') + ' to the job (' + fm(calc().total) + ' total, check/ACH). Open the customer to invoice from them.', 'ok');
+          var okMsg = 'Added ' + L.length + ' line item' + (L.length === 1 ? '' : 's') + ' to the job (' + fm(calc().total) + ' total, check/ACH). Open the customer to invoice from them.';
+          if (!isCO()) okMsg += ' Then click Save on the Estimate tab, so the profit meter remembers this job.';
+          hmsg(okMsg, 'ok');
+          if (isCO()) recordCo(cid, jid, label, L);
+          else {
+            CO.key = '';
+            var wk = startWeek();
+            call('setQuoteTerms', { id: cid, jobId: jid, until: validIso(), included: S.inc, excluded: S.exc, start: wk ? isoDay(wk) : '' }).then(function (d) {
+              if (!d.ok) hmsg(okMsg + ' But the price date, Included / Not included lists and start week did NOT reach the portal (' + (d.error || 'the Apps Script needs updating') + ').', 'err');
+            });
+          }
+          renderTotals();
           return;
         }
         var r = L[done];
@@ -3730,12 +4275,14 @@
       })();
     }
     var resetPostBtn = function () {};
+    function validIso() { var d = S.job.date ? new Date(S.job.date + 'T12:00:00') : new Date(); d.setDate(d.getDate() + num(P.valid)); return isNaN(d) ? '' : isoDay(d); }
 
     // ----- wiring -----
     function wire() {
       var root = $('estTab');
       $e('sub').addEventListener('click', function (e) { if (e.target.dataset.sub) showSub(e.target.dataset.sub); });
       Object.keys(JOBF).forEach(function (id) { $e(id).addEventListener('input', function (e) { S.job[JOBF[id]] = e.target.value; saveDraft(); }); });
+      wireScope();
       $e('j-kind').addEventListener('click', function (e) {
         var b = e.target.closest('[data-kind]');
         if (b) { S.kind = b.dataset.kind; saveDraft(); renderEstimate(); return; }
@@ -3769,6 +4316,7 @@
         if (!e.target.closest('[data-del]')) return;
         var id = e.target.closest('tr').dataset.id; S.items = S.items.filter(function (x) { return x.id !== id; }); saveDraft(); renderEstimate();
       });
+      $e('pm').addEventListener('click', function (e) { if (e.target.closest('[data-corefresh]')) { CO.key = ''; renderProfit(); } });
       // save / load
       $e('saved').addEventListener('click', function (e) {
         var i = e.target.dataset.open != null ? +e.target.dataset.open : (e.target.dataset.rm != null ? +e.target.dataset.rm : -1);
@@ -3884,7 +4432,26 @@
         else { var tr = t.closest('tr[data-gk]'); if (!tr) return; var k = tr.dataset.gk; (S.actual.g[k] || (S.actual.g[k] = {}))[t.dataset.ra] = t.value; }
         S.actual.done = false; saveDraft(); rsFill();
       });
+      $e('cap').addEventListener('change', function (e) {
+        var t = e.target; if (!t.hasAttribute('data-chr')) return;
+        var tr = t.closest('tr[data-fid]'), f = tr ? P.follow.filter(function (x) { return x.id === tr.dataset.fid; })[0] : null; if (!f) return;
+        if (t.value === '') delete f.hrs; else f.hrs = num(t.value);
+        savePrices(); renderCap();
+      });
+      $e('cap').addEventListener('click', function (e) {
+        var b = e.target.closest('[data-cfin],[data-cun]'); if (!b) return;
+        var tr = b.closest('[data-fid]'), f = tr ? P.follow.filter(function (x) { return x.id === tr.dataset.fid; })[0] : null; if (!f) return;
+        f.fin = b.hasAttribute('data-cfin'); savePrices(); renderCap();
+      });
+      $e('rs').addEventListener('change', function (e) {
+        if (e.target.id !== 'e-imp-file') return;
+        var f = e.target.files && e.target.files[0]; if (!f) return;
+        var rd = new FileReader(); rd.onload = function () { impLoad(String(rd.result || '')); }; rd.readAsText(f);
+      });
       $e('rs').addEventListener('click', function (e) {
+        if (e.target.closest('#e-imp-use')) { impUse(); return; }
+        if (e.target.closest('#e-pur-load')) { purLoad(); return; }
+        if (e.target.closest('#e-pur-use')) { purUse(); return; }
         if (e.target.closest('#e-rs-save')) { saveDraft(); doSave(); }
         else if (e.target.closest('#e-rs-rec')) recordJob();
       });
@@ -4056,11 +4623,14 @@
       });
       // time on site
       $e('sch').addEventListener('input', function (e) {
-        var t = e.target; if (t.id === 'e-sch-start') S.sched.start = t.value; else if (t.id === 'e-sch-crew') S.sched.crew = t.value; else if (t.id === 'e-sch-hpd') S.sched.hpd = t.value; else return;
-        saveDraft(); schedOut(); renderQuote();
+        var t = e.target; if (t.id === 'e-sch-start') S.sched.start = t.value; else if (t.id === 'e-sch-crew') S.sched.crew = t.value; else if (t.id === 'e-sch-hpd') S.sched.hpd = t.value; else if (t.id === 'e-sch-early') S.sched.early = t.value; else return;
+        saveDraft(); schedOut(); earlyNote(); renderQuote();
       });
       $e('sch').addEventListener('change', function (e) { if (e.target.id === 'e-sch-on') { S.sched.onQuote = e.target.checked; saveDraft(); renderQuote(); } });
-      $e('sch').addEventListener('click', function (e) { if (e.target.closest('#e-sch-ics')) icsDownload(); });
+      $e('sch').addEventListener('click', function (e) {
+        if (e.target.closest('#e-sch-ics')) icsDownload();
+        else if (e.target.closest('#e-sch-use')) { S.sched.early = suggestStart().iso; saveDraft(); renderSched(); renderQuote(); }
+      });
       // photos
       $e('ph').addEventListener('change', function (e) {
         if (e.target.id === 'e-ph-file') {
@@ -4086,18 +4656,19 @@
       $e('fulist').addEventListener('click', function (e) {
         var b = e.target.closest('[data-fa]'); if (!b) return;
         var act = b.dataset.fa, tr = b.closest('tr[data-fid]'), f = tr ? P.follow.filter(function (x) { return x.id === tr.dataset.fid; })[0] : null;
-        if (act === 'clear') { if (!confirm('Remove all won and lost quotes from the list? The win rate starts over.')) return; P.follow = P.follow.filter(function (x) { return x.status === 'open'; }); }
+        if (act === 'clear') { if (!confirm('Remove all won and lost quotes from the list? The win rate starts over and won jobs leave the work-booked list.')) return; P.follow = P.follow.filter(function (x) { return x.status === 'open'; }); }
         else if (!f) return;
         else if (act === 'copy') { copyText(followText(f), b); return; }
         else if (act === 'won' || act === 'lost') { f.status = act; var ws = tr.querySelector('[data-fwhy]'); if (ws && ws.value) f.why = ws.value; }
         else if (act === 'rm') { if (!confirm('Remove "' + f.name + '" from the list?')) return; P.follow = P.follow.filter(function (x) { return x !== f; }); }
-        savePrices(); renderFuList();
+        savePrices(); renderFuList(); renderCap();
       });
       $e('q-print').addEventListener('click', function () {
-        var pr = $('printRoot'); pr.innerHTML = '<div class="estQuote" style="font-family:Segoe UI,Arial,sans-serif;color:#111;padding:10px">' + quoteHtml() + '</div>';
-        document.body.classList.add('estprint');
-        var clean = function () { document.body.classList.remove('estprint'); pr.innerHTML = ''; window.removeEventListener('afterprint', clean); };
-        window.addEventListener('afterprint', clean); window.print();
+        printHtml('<div class="estQuote" style="font-family:Segoe UI,Arial,sans-serif;color:#111;padding:10px">' + quoteHtml() + '</div>');
+      });
+      $e('q-pdf').addEventListener('click', function () {
+        htmlToPdf('<div class="estQuote" style="font-family:Segoe UI,Arial,sans-serif;color:#111;padding:6px;border:0;max-width:none">' + quoteHtml() + '</div>',
+          'FLFC-' + quoteNo() + (S.job.customer ? '-' + fileSlug(S.job.customer) : '') + '.pdf', this);
       });
       function copy(text, btn) { copyText(text, btn); }
       $e('h-copy').addEventListener('click', function () { copy(handoffText(), this); });
@@ -4117,6 +4688,8 @@
           '\n\nTotal (check / ACH): ' + fm(c.total) + '\nCash: ' + fm(c.cash) + '\nCard: ' + fm(c.card) +
           (S.tiers.length && !S.pick ? '\n\nOptions:\n' + [[S.baseName || 'Good', '', calc(0)]].concat(S.tiers.map(function (t, i) { return [t.name, t.desc, calc(i + 1)]; })).map(function (r) { return r[0] + (r[1] ? ' (' + r[1] + ')' : '') + ': ' + fm(r[2].total) + ' check/ACH, ' + fm(r[2].cash) + ' cash, ' + fm(r[2].card) + ' card'; }).join('\n') : '') +
           (S.pay.on ? '\n\nPayment schedule:\n' + payRowsOf().map(function (r, i) { return r.n + ' (' + r.pct + '%): ' + fm(payAmounts(c.total)[i]); }).join('\n') : '') +
+          [['Included', S.inc], ['Not included', S.exc]].map(function (p) { var L = scopeLines(p[1]); return L.length ? '\n\n' + p[0] + ':\n- ' + L.join('\n- ') : ''; }).join('') +
+          (startWeek() ? '\n\nEarliest available start: the week of ' + longDate(isoDay(startWeek())) : '') +
           '\nValid until ' + validUntil(), this);
       });
       $e('h-cust').addEventListener('change', function () { hmsg(''); loadHandoffJobs(this.value); });
@@ -4180,6 +4753,10 @@
           ['Invoice them', 'Open the <i>Send invoice email</i> card. Pick the job. The total fills in from the line items. Click <i>Create Stripe invoice</i>, then <i>Send me a preview</i> to read it, then <i>Send to customer</i>. If you just sent an estimate to their portal, tap one of the amount buttons (the total, or a payment milestone like the deposit) to fill the total in one tap.'],
           ['Answer change requests', 'On a line item in their portal the customer can tap <i>Request a change</i> (change, remove or add to it). It shows up under <i>Messages</i> marked <i>Change request</i>. Click <i>Start a change order</i> to open the Estimator with their request filled in, price it, send it to their portal job, then reply. A change order in their portal shows <i>Review and approve</i>: they type their name and tick the box, and it appears under the line item here as <i>Approved by</i> with the date. You also get an email.'],
           ['Follow up on change orders', 'Any change order the customer has not approved shows in the <i>Change orders waiting on customers</i> card at the top, with how many days and whether they opened it. Use <i>Copy text message</i> or <i>Open email draft</i> to nudge them. On each job, the contract line shows the original price plus approved change orders.'],
+          ['Ask for acceptance', 'Set <i>Price good through</i> first: after that date the customer cannot accept online. On a job, tick <i>Ask the customer to accept this estimate in their portal</i>. They see a <i>Review and accept</i> box, type their name and tick it. You get an email and the job shows <i>Accepted by</i>. If you change the estimate later they are asked again. Then send the deposit invoice.'],
+          ['Log material purchases', 'Under <i>Material purchases</i> on a job, add what you really paid (date, store, amount). The customer never sees them. The Estimator Results tab can pull them in as the real material cost.'],
+          ['Closeout paperwork', 'On a job, <i>Completion certificate</i> and <i>Final payment receipt</i> make PDFs with signature lines from the approved line items and paid invoices. They are plain drafts: have your New Hampshire attorney review the wording first.'],
+          ['Weekly summary and backups', 'The <i>Weekly summary and backups</i> card at the top controls a Monday morning email (change orders waiting, unpaid invoices, messages, quotes to chase, old prices) and a backup of your price list and estimates to Google Drive. Click <i>Set up the Monday schedule</i> once.'],
           ['Finish list', 'On each job, the <i>Finish list</i> holds small touch-up items. The customer can add items in their portal; you add your own here and check them off. When a job is completed and the list is done, the customer gets a Google review button.']
         ],
         ex: '<b>Jane Smith, kitchen backsplash.</b><br>Line items: Labor, Tile install, $1,200 (Original). Material, Tile and thinset, $600 (Original). She then asks for outlet covers: Change order, Outlet covers, $80.<br>The job card shows <b>Costs so far $1,880</b>, and the invoice total fills in as $1,880.',
@@ -4201,7 +4778,10 @@
         t: 'Estimator: Estimate',
         intro: 'Build the price for a job. Add work, check the lines, read the totals, then save it. The totals update as you go.',
         steps: [
-          ['Fill in the job', 'Customer, job name, address and date. The scope notes show on the quote, so say what is and is not included.'],
+          ['Fill in the job', 'Customer, job name, address and date. The scope notes show on the quote.'],
+          ['Say what is and is not included', 'Type one item per line in <i>Included</i> and <i>Not included</i>, or tap a saved line. Both print on the quote and show in the customer portal. <i>Save my lines</i> keeps yours for next time.'],
+          ['Minimum job charge', 'Set it in the Price list (0 turns it off). A job under it is raised to the minimum, hidden inside Labor. Tick <i>Skip the minimum</i> under Totals for a job you want to price lower. Change orders are never raised.'],
+          ['Profit with change orders', 'Once an estimate has been added to a portal job, the profit meter also shows the whole job with the approved change orders. It only counts change orders posted from this Estimator after this update, because that is where their cost comes from. Click <i>Save</i> after adding the estimate to the portal.'],
           ['Pick the job state', 'Click <i>NH, MA, VT or ME</i>. Anything outside NH adds the out-of-state surcharge (20% to start, change it in the Price list) to the total. The customer never sees it: it is folded into the Labor amount on the quote and in the portal.'],
           ['Change orders', 'To price extra work mid-job, click <i>Change order</i> next to <i>This document is a</i> (or <i>+ New change order from this</i> to copy the customer and job). Add the extra work, type what it changes, and on the Quote tab it prints with an approval line. Sent to the portal it goes in as a <i>Change order</i> line item.'],
           ['Subs, permits and outside costs', 'Use the <i>Subs, permits and outside costs</i> card for a plumber, electrician, dumpster or permit. Type your cost and the markup %. The customer sees one price. The profit meter uses your real cost.'],
@@ -4253,7 +4833,7 @@
         intro: 'Turn the estimate into something to hand the customer, and put the numbers into their portal job.',
         steps: [
           ['Look at the quote', 'The preview is what the customer sees. Tick <i>Show every line item</i> to list each line. Leave it off to show only Labor, Materials, Dump and Travel totals.'],
-          ['Give it to them', '<i>Print / save as PDF</i> makes a clean page. <i>Copy quote text</i> copies it so you can paste it into an email or text.'],
+          ['Give it to them', '<i>Download PDF</i> saves the quote (or change order) as a PDF file you can email; it needs internet the first time. <i>Print</i> opens the print window. <i>Copy quote text</i> copies it so you can paste it into an email or text.'],
           ['Put it in their portal', 'Under <i>Send to a customer\'s portal job</i> choose the Customer and the Job, then click <i>Add to portal job</i>. It asks you to tap again, because the customer sees it right away.'],
           ['Carry on to the invoice', 'Click <i>Open this customer</i> to jump to their card. The invoice total there fills in from these lines.'],
           ['Offer Good / Better / Best', 'Under <i>Quote options</i> click <i>+ Add option</i>. Name it, set how much more the materials or labor cost (Material %, Labor %) or a flat Add-on $, and say what is different. The quote then shows every option side by side. When the customer picks one, choose it under <i>Customer chose</i> and all the totals follow it.'],
@@ -4274,6 +4854,9 @@
           ['Read the profit', 'The summary shows the estimated profit and the actual profit, using your cost per hour from the Overhead tab.'],
           ['Record the job', 'Click <i>Record as a finished job</i>. It saves the numbers with the estimate and adds the job to the history.'],
           ['Chase sent quotes', 'The top card lists quotes you marked as sent. After the follow-up days (7 to start) it says <i>follow up now</i>, and <i>Copy follow-up</i> gives you a message to paste into a text or email. Mark each one <i>Won</i> or <i>Lost</i> and it keeps your win rate. Pick a reason first (price, timing, went with someone else, referral...) and it totals why you win and lose. The number on the Results button is how many are overdue.'],
+          ['See how much work is booked', 'The <i>Work booked and crew capacity</i> card adds up the labor hours of every quote you marked <i>Won</i> and have not finished. It divides by the crew\'s billable hours a week (from the Overhead tab) to show weeks of work booked and when the crew is free. Quotes sent before this update have no hours: type them in the box. <i>Finished</i> takes a job off the books.'],
+          ['Fill hours from the time portal', 'Under <i>Estimate vs actual</i> open <i>Fill actual hours from the time portal</i>. In the time-portal Google Sheet download the Entries tab as CSV, choose the file here, pick the job and click <i>Use these hours</i>. The real hours are spread over the work types in proportion to the estimate.'],
+          ['Fill materials from purchases', 'Log what you buy under <i>Material purchases</i> on the customer\'s job (Customers tab). Back here open <i>Fill actual material cost from logged purchases</i>, click <i>Load purchases</i>, then <i>Use these as the actual costs</i>. This works once the estimate has been added to that portal job.'],
           ['Let the Price list learn','Under <i>What finished jobs say</i>, each work type shows your Price list number next to the average of your real jobs. Click <i>Use</i> to put the real number into the Price list.']
         ],
         ex: '<b>Master bath floor, 60 SF.</b> Estimate said 12 hrs. It took 15, so hours are off by +25%. After a few jobs <i>Tile - floor</i> averages 0.25 hrs per SF against 0.20 in the Price list. Click <i>Use</i> and the next estimate carries 0.25.',
@@ -4287,6 +4870,7 @@
           ['Crew hours and goals', 'Fill in the people who bill hours (include yourself), hours per week each, weeks worked per year, billable %, wage plus burden per paid hour, the rate you bill, your profit target and your weekly goal.'],
           ['Read the results', '<i>Weekly minimum</i> is what you must bill each week to cover overhead and pay with zero profit. <i>Cost per billed hour</i> and <i>Rate for your profit</i> show what an hour must earn. Any amber messages tell you when the goal does not fit the crew\'s hours.'],
           ['Price one job', 'Type the labor hours, the material and sub cost, and dump, travel and other costs. It shows the job cost, the price that gives your profit target, and the profit.'],
+          ['Try a what-if', 'Section 5, <i>What if?</i>, lets you test a change without touching your real numbers. Type a new number in any box (an extra person, a higher rate, a new truck payment per month) and compare cost per hour, weekly minimum and profit side by side. Leave a box empty to keep today\'s number. <i>Make these my real numbers</i> copies the what-if over your real ones.'],
           ['Share it', '<i>Download PDF</i> at the top saves a clean report as a PDF file (it needs an internet connection the first time). <i>Print</i> opens the print window instead.']
         ],
         ex: '<b>Starter numbers:</b> 2 people x 40 hrs x 46 weeks = 3,680 paid hours. At 70% billable that is 2,576 billable hours.<br>$19,200 of yearly overhead / 2,576 hrs = <b>about $7.45</b> of overhead on every billed hour.<br>Add $57.14 of wage per billed hour and the job costs <b>$64.59 an hour</b>. For 10% profit you need <b>$71.77</b> an hour.',
@@ -4298,7 +4882,7 @@
         steps: [
           ['Pick a trade', 'Use the <i>Tools</i> menu on the tab bar to jump to one trade, or choose All trades.'],
           ['Mark each tool', 'Tap the box next to a tool. It cycles <i>blank, Have, Need</i>.'],
-          ['Make the shopping list', 'Click <i>Shopping list</i> to see everything marked Need. <i>Print / save as PDF</i> makes a checklist to take to the store. The <i>All, Need, Have</i> buttons and the search box filter the list.'],
+          ['Make the shopping list', 'Click <i>Shopping list</i> to see everything marked Need. <i>Download PDF</i> saves a checklist to take to the store (<i>Print</i> prints it). The <i>All, Need, Have</i> buttons and the search box filter the list.'],
           ['Add your own tool', 'Click <i>+ Add here</i> on the right of any group heading, type the name and press Enter. Or use the row at the bottom of the trade, choose a group (or <i>+ New group</i>) and click Add.'],
           ['Remove a tool', 'Click the x at the end of its row.']
         ],

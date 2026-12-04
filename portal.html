@@ -233,6 +233,53 @@
     return wrap;
   }
 
+  // What the estimate covers, what it does not, and when we can start.
+  function scopeBox(j) {
+    var s = j.scope;
+    if (!s || !(s.included.length || s.excluded.length || s.start)) return null;
+    var box = el('div');
+    [['Included', s.included], ['Not included', s.excluded]].forEach(function (p) {
+      if (!p[1].length) return;
+      box.appendChild(el('h3', p[0]));
+      var ul = el('ul');
+      p[1].forEach(function (t) { ul.appendChild(el('li', t)); });
+      box.appendChild(ul);
+    });
+    if (s.start && j.status !== 'Completed') box.appendChild(el('p', 'Earliest available start when quoted: the week of ' + fmtDay(s.start) + '.', 'muted'));
+    return box;
+  }
+
+  // When we ask for it, the customer accepts the estimate for a job by typing their name and ticking the box.
+  function acceptBox(j) {
+    var a = j.accept;
+    if (!a || !a.requested || !(a.amount > 0)) return null;
+    var same = a.accepted && Math.abs(a.accepted.amount - a.amount) < 0.005;
+    if (same) return el('p', 'You accepted this estimate (' + money(a.amount) + ') on ' + fmtDay(a.accepted.on) + '. Thank you.', 'muted');
+    var box = el('div', null, 'flagbox');
+    if (a.expired) {
+      box.appendChild(el('b', 'This price has expired'));
+      box.appendChild(el('p', 'The estimate was good through ' + fmtDay(a.until) + '. Please call or text (603) 265-1380 and we will give you an updated price.', 'muted'));
+      return box;
+    }
+    box.appendChild(el('b', a.accepted ? 'The estimate changed. Please review and accept it again.' : 'Please review and accept your estimate'));
+    box.appendChild(el('p', 'Look over the costs and line items below. Accepting the estimate of ' + money(a.amount) + ' tells us to go ahead with the work at this price.' + (a.accepted ? ' You earlier accepted ' + money(a.accepted.amount) + '.' : ''), 'muted'));
+    if (a.until) box.appendChild(el('p', 'This price is good through ' + fmtDay(a.until) + '.', 'muted'));
+    var name = el('input');
+    name.type = 'text'; name.maxLength = 80; name.placeholder = 'Type your full name'; name.autocomplete = 'name';
+    var lab = el('label', null, 'agree');
+    var cb = el('input'); cb.type = 'checkbox';
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(' I accept this estimate for ' + money(a.amount)));
+    var send = el('button', 'Accept this estimate', 'full'); send.type = 'button';
+    box.appendChild(name); box.appendChild(lab); box.appendChild(send);
+    send.addEventListener('click', function () {
+      if (name.value.trim().length < 2) { banner('Type your full name to accept.', 'err'); return; }
+      if (!cb.checked) { banner('Check the box to confirm.', 'err'); return; }
+      run({ action: 'acceptEstimate', job: j.id, by: name.value.trim(), agree: true });
+    });
+    return box;
+  }
+
   function listInvoices(box, list) {
     if (!list.length) box.appendChild(el('p', 'No invoices yet.', 'muted'));
     list.forEach(function (i) {
@@ -348,6 +395,8 @@
       body.appendChild(cl);
     }
 
+    var sco = scopeBox(j); if (sco) body.appendChild(sco);
+    var acc = acceptBox(j); if (acc) body.appendChild(acc);
     body.appendChild(el('h3', 'Invoices'));
     var ib = el('div'); listInvoices(ib, j.invoices); body.appendChild(ib);
     body.appendChild(el('h3', 'Project updates'));
