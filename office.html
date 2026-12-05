@@ -129,6 +129,9 @@
     .tl-here { float:right; background:none; color:var(--brown); border:0; min-height:0; padding:0 4px; font-size:12px; font-weight:600; text-transform:none; letter-spacing:0; cursor:pointer; }
     .tl-here:hover { text-decoration:underline; }
     /* Overhead tab */
+    #logsTab table { width:100%; border-collapse:collapse; font-size:14px; }
+    #logsTab th, #logsTab td { text-align:left; padding:5px 6px; border-bottom:1px solid #eee; }
+    .logrow { grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); }
     #ohTab table { width:100%; border-collapse:collapse; }
     #ohTab th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); padding:3px 4px; }
     #ohTab td { padding:3px; vertical-align:middle; }
@@ -209,6 +212,7 @@
       <button id="tabOut" class="alt">Outreach</button>
       <button id="tabEst" class="alt">Estimator</button>
       <button id="tabOh" class="alt">Overhead</button>
+      <button id="tabLogs" class="alt">Logs</button>
       <span class="tl-dd"><button id="tabTool" class="alt">Tools &#9662;</button><div class="ddm" id="ddTool" hidden></div></span>
       <button id="tabHelp" class="alt" title="Show how to use the tab you are on" aria-expanded="false">? Help</button>
     </div>
@@ -248,6 +252,11 @@
       <div id="msgs"></div>
     </section>
 
+    <section id="remindCard" class="card" hidden>
+      <h2>Reminders <button class="alt small" id="remindRefresh" type="button">Refresh</button></h2>
+      <div id="remindBox"></div>
+    </section>
+
     <section id="waitCard" class="card" hidden>
       <h2>Change orders waiting on customers <button class="alt small" id="waitRefresh" type="button">Refresh</button></h2>
       <div id="waitBox"></div>
@@ -265,6 +274,7 @@
     <div id="outTab" hidden></div>
     <div id="estTab" hidden></div>
     <div id="ohTab" hidden></div>
+    <div id="logsTab" hidden></div>
     <div id="toolTab" hidden></div>
   </div>
 </div>
@@ -280,6 +290,7 @@
   var openJobs = {};
   var openCard = {};   // which collapsible cards stay open across re-renders
   var syncNote = {};   // last "Check Stripe" result per job
+  var fillInvoice = null;   // set by the invoice card of the customer on screen
 
   function $(id) { return document.getElementById(id); }
   function el(tag, text, cls) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
@@ -388,7 +399,7 @@
       $('login').hidden = true; $('app').hidden = false;
       fillCustomers(d, cur ? cur.customer.id : '');
       if ($('cust').value) loadCustomer($('cust').value);
-      loadWaiting(); loadSummary();
+      loadWaiting(); loadSummary(); loadReminders();
     });
   }
 
@@ -468,7 +479,7 @@
   });
   $('btnOut').addEventListener('click', function () {
     key = ''; cur = null; safeStore(true, '');
-    $('app').hidden = true; $('login').hidden = false; $('key').value = ''; $('custView').innerHTML = ''; banner(''); $('outTab').innerHTML = ''; estimatorReset(); showTab('cust');
+    $('app').hidden = true; $('login').hidden = false; $('key').value = ''; $('custView').innerHTML = ''; banner(''); $('outTab').innerHTML = ''; $('logsTab').innerHTML = ''; $('remindCard').hidden = true; estimatorReset(); showTab('cust');
   });
 
   function fillCustomers(d, selectId) {
@@ -682,6 +693,20 @@
       hint.textContent = (j === '__all__' ? 'All jobs' : 'This job') + ': line items ' + money(sum) + (inv ? ', already invoiced ' + money(inv) : '') + '. Edit the total for a partial invoice.';
     }
     jobSel.addEventListener('change', function () { syncLine(); autoTotal(); }); syncLine();
+    // Used by "Fill in the deposit invoice" on a job card. It only fills the boxes; you still press Create.
+    fillInvoice = function (jid, amt, suffix) {
+      det.open = true;
+      if (typeof made !== 'undefined' && made) { say('An invoice was just created here. Send it, or void it, before making another.', 'err'); det.scrollIntoView(); return; }
+      if ([].some.call(jobSel.options, function (o) { return o.value === jid; })) jobSel.value = jid;
+      autoTotal();
+      var so = jobSel.options[jobSel.selectedIndex], base = so ? so.text.replace(/ \(completed\)$/, '') : 'Services';
+      if (/^tbd$/i.test(base)) base = 'Services';
+      total.value = Number(amt).toFixed(2);
+      line.value = (base + ' - ' + suffix).substring(0, 200); line.dataset.edited = '1';
+      [total, line].forEach(function (x) { x.dispatchEvent(new Event('change')); });
+      say('Filled in ' + money(Number(amt)) + '. Nothing has been created or sent. Check it, then press Create Stripe invoice.' + (c.email ? '' : ' Add the customer\u2019s email first.'), 'ok');
+      det.scrollIntoView();
+    };
     body.appendChild(g);
     // One-tap amounts from the estimate you last sent to this customer's portal (total and payment schedule milestones).
     (function estimateChips() {
@@ -1406,6 +1431,7 @@
     saver(until, function () { return until.value; }, function (v) { return call('setAccept', { id: cur.customer.id, jobId: j.id, on: cb.checked, until: v }); }, function (v) { j.accept.until = v; paint(); });
     var ul = el('label', null, 'show'); ul.appendChild(document.createTextNode('Price good through ')); ul.appendChild(until);
     row.appendChild(lab); row.appendChild(ul); row.appendChild(st); body.appendChild(row); paint();
+    depositRow(j, body);
     var sc = j.scope;
     if (sc && (sc.included.length || sc.excluded.length || sc.start)) {
       var sr = el('div', null, 'muted'); sr.style.cssText = 'font-size:13px;margin:0 0 8px';
@@ -1414,6 +1440,33 @@
       rm.addEventListener('click', function () { call('setQuoteTerms', { id: cur.customer.id, jobId: j.id, clear: true }).then(function (x) { if (!x.ok) { banner(x.error, 'err'); return; } openJobs[j.id] = true; reload(); }); });
       sr.appendChild(rm); body.appendChild(sr);
     }
+  }
+
+  function depositRow(j, body) {
+    var acc = j.accept.accepted;
+    if (!acc) return;
+    var step = null;
+    try { var pl = JSON.parse(localStorage.getItem('flfc_office_est_prices_v1')); step = pl && pl.pay && pl.pay[0]; } catch (e) {}
+    var name = step && step.n ? String(step.n) : 'Deposit';
+    var bar = el('div', null, 'bar'); bar.style.margin = '0 0 8px';
+    var pct = el('input'); pct.type = 'number'; pct.min = '1'; pct.max = '100'; pct.step = 'any'; pct.style.width = '80px';
+    pct.value = step && Number(step.pct) > 0 && Number(step.pct) <= 100 ? Number(step.pct) : 30;
+    pct.setAttribute('aria-label', 'Deposit percent');
+    var out = el('b', '');
+    function amount() { return r2(acc.amount * (Number(pct.value) || 0) / 100); }
+    function paint() { out.textContent = '% of the accepted ' + money(r2(acc.amount)) + ' = ' + money(amount()); }
+    pct.addEventListener('input', paint);
+    var go = el('button', 'Fill in the deposit invoice', 'go small'); go.type = 'button';
+    go.addEventListener('click', function () {
+      if (!(amount() > 0) || Number(pct.value) > 100) { banner('Enter a percent from 1 to 100.', 'err'); return; }
+      if (fillInvoice) fillInvoice(j.id, amount(), name);
+    });
+    bar.appendChild(el('span', 'Deposit:')); bar.appendChild(pct); bar.appendChild(out); bar.appendChild(go); body.appendChild(bar); paint();
+    var have = cur.invoices.filter(function (i) { return i.job === j.id; }).length;
+    var warn = [];
+    if (Math.abs(acc.amount - totalsFor(j.id).base) >= 0.005) warn.push('The estimate has changed since they accepted it.');
+    if (have) warn.push('This job already lists ' + have + ' invoice' + (have === 1 ? '' : 's') + '. Check before making another.');
+    if (warn.length) { var w = el('div', warn.join(' '), 'muted'); w.style.cssText = 'font-size:13px;margin:-4px 0 8px;color:var(--red)'; body.appendChild(w); }
   }
 
   function costsSection(j, body) {
@@ -1649,20 +1702,263 @@
     return d.toISOString().substring(0, 16);
   }
 
+  // ---------- reminders on the Customers tab ----------
+  function loadReminders() {
+    call('officeAlerts').then(function (d) {
+      var card = $('remindCard'), box = $('remindBox');
+      var n = d && d.ok ? d.checkins.length + d.certs.length + d.leads.length : 0;
+      if (!n) { card.hidden = true; return; }   // nothing due, or an older script version
+      card.hidden = false; box.innerHTML = '';
+      function line(text, sub, label, red) {
+        var r = el('div', null, 'bar'); r.style.margin = '0 0 6px';
+        var t = el('span', text); t.style.flex = '1 1 240px'; if (red) t.style.color = 'var(--red)';
+        var b = el('button', label, 'alt small'); b.type = 'button';
+        b.addEventListener('click', function () { logSub = sub; showTab('logs'); window.scrollTo(0, 0); });
+        r.appendChild(t); r.appendChild(b); box.appendChild(r);
+      }
+      d.certs.forEach(function (c) { line(c.who + ': ' + (c.type || 'document') + (c.days < 0 ? ' expired ' : ' expires ') + fullDate(c.expires), 'cert', 'Insurance', c.days < 0); });
+      if (d.leads.length) line(d.leads.length + ' new lead' + (d.leads.length === 1 ? '' : 's') + ' not followed up: ' + d.leads.slice(0, 4).map(function (l) { return l.name; }).join(', ') + (d.leads.length > 4 ? '…' : ''), 'lead', 'Leads');
+      if (d.checkins.length) line(d.checkins.length + ' warranty check-in' + (d.checkins.length === 1 ? '' : 's') + ' due: ' + d.checkins.slice(0, 4).map(function (c) { return c.name; }).join(', ') + (d.checkins.length > 4 ? '…' : ''), 'check', 'Check-ins');
+    });
+  }
+  $('remindRefresh').addEventListener('click', loadReminders);
+
+  // ---------- Logs tab: leads, mileage, insurance, check-ins ----------
+  var logSub = 'lead', logYear = '';
+  var LEAD_SOURCES = ['Referral', 'Repeat customer', 'Google', 'Facebook', 'Website', 'Sign or truck', 'Other'];
+  var LEAD_STATUS = ['New', 'Quoted', 'Won', 'Lost'];
+  var CERT_TYPES = ['Liability insurance', 'Workers comp', 'Auto insurance', 'License', 'Other'];
+
+  function logsTab() {
+    var root = $('logsTab'); root.innerHTML = '';
+    var nav = el('div', null, 'card bar');
+    [['lead', 'Leads'], ['trip', 'Mileage'], ['cert', 'Insurance'], ['check', 'Check-ins']].forEach(function (p) {
+      var b = el('button', p[1], logSub === p[0] ? 'go small' : 'alt small'); b.type = 'button';
+      b.addEventListener('click', function () { logSub = p[0]; logsTab(); });
+      nav.appendChild(b);
+    });
+    root.appendChild(nav);
+    var box = el('section', null, 'card'); box.appendChild(el('p', 'Loading…', 'muted')); root.appendChild(box);
+    var sub = logSub;
+    var req = sub === 'check' ? call('followups') : call('recordList', { kind: sub });
+    req.then(function (d) {
+      if (sub !== logSub || !box.parentNode) return;   // they moved on while it loaded
+      box.innerHTML = '';
+      if (!d.ok) { box.appendChild(el('p', d.error === 'Unknown operation.' ? 'This needs the newest backend script version before it works.' : (d.error || 'Could not load.'), 'muted')); return; }
+      ({ lead: leadsView, trip: tripsView, cert: certsView, check: checksView })[sub](box, d.items);
+    });
+  }
+  function logSave(kind, rec, done) {
+    return call('recordSave', { kind: kind, rec: rec }).then(function (d) {
+      if (!d.ok) { banner(d.error, 'err'); return; }
+      banner('Saved.', 'ok'); if (done) done();
+    });
+  }
+  function logDelete(kind, id) {
+    var b = el('button', '×', 'alt small'); b.type = 'button'; b.title = 'Delete';
+    twoTap(b, '×', 'Tap again to delete', function () {
+      call('recordDelete', { kind: kind, rec: { id: id } }).then(function (d) { if (!d.ok) { banner(d.error, 'err'); return; } logsTab(); });
+    });
+    return b;
+  }
+  function logSelect(options, value) {
+    var s = el('select');
+    options.forEach(function (o) { s.appendChild(el('option', o)); });
+    if (value && options.indexOf(value) < 0) s.appendChild(el('option', value));
+    if (value) s.value = value;
+    return s;
+  }
+  function logInput(type, placeholder, max, value) {
+    var i = el('input'); i.type = type; if (placeholder) i.placeholder = placeholder; if (max) i.maxLength = max;
+    if (value !== undefined) i.value = value;
+    if (type === 'number') { i.min = '0'; i.step = 'any'; i.inputMode = 'decimal'; }
+    return i;
+  }
+  function logForm(box, pairs, label, add) {
+    var f = el('div', null, 'grid2');
+    pairs.forEach(function (p) { var w = el('div'); w.appendChild(el('label', p[0])); w.appendChild(p[1]); p[1].setAttribute('aria-label', p[0]); f.appendChild(w); });
+    box.appendChild(f);
+    var b = el('button', label, 'go'); b.type = 'button'; b.style.marginTop = '10px';
+    b.addEventListener('click', function () { b.disabled = true; var r = add(); if (r) r.then(function () { b.disabled = false; }); else b.disabled = false; });
+    box.appendChild(b);
+  }
+  function logTable(box, head, rows) {
+    var wrap = el('div'); wrap.style.overflowX = 'auto';
+    var t = el('table'), tr = el('tr');
+    head.forEach(function (h) { tr.appendChild(el('th', h)); }); t.appendChild(tr);
+    rows.forEach(function (cells) {
+      var r = el('tr');
+      cells.forEach(function (c) { var td = el('td'); if (c && c.nodeType) td.appendChild(c); else td.textContent = c == null ? '' : c; r.appendChild(td); });
+      t.appendChild(r);
+    });
+    wrap.appendChild(t); box.appendChild(wrap);
+  }
+  function newestFirst(items) { return items.slice().sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; }); }
+
+  function leadsView(box, items) {
+    box.appendChild(el('h2', 'Leads'));
+    box.appendChild(el('p', 'Write down every call or message, even the ones that go nowhere. Over time this shows which sources turn into paid work. Office only.', 'muted'));
+    var date = logInput('date', '', 0, ldate()), name = logInput('text', 'Name', 80), phone = logInput('tel', 'Phone', 30);
+    var source = logSelect(LEAD_SOURCES), wants = logInput('text', 'Deck repair', 200);
+    logForm(box, [['Date', date], ['Name', name], ['Phone', phone], ['How they found you', source], ['What they want', wants]], 'Add lead', function () {
+      if (!name.value.trim()) { banner('Enter a name.', 'err'); return; }
+      return logSave('lead', { date: date.value, name: name.value, phone: phone.value, source: source.value, wants: wants.value, status: 'New', value: 0, note: '' }, logsTab);
+    });
+    if (!items.length) { box.appendChild(el('p', 'No leads yet.', 'muted')); return; }
+
+    box.appendChild(el('h3', 'By source'));
+    var by = {};
+    items.forEach(function (l) { var k = l.source || 'Other', o = by[k] || (by[k] = { n: 0, won: 0, closed: 0, money: 0 }); o.n++; if (l.status === 'Won') { o.won++; o.money += l.value; } if (l.status === 'Won' || l.status === 'Lost') o.closed++; });
+    logTable(box, ['Source', 'Leads', 'Won', 'Win rate', 'Won work'], Object.keys(by).sort(function (a, b) { return by[b].money - by[a].money || by[b].n - by[a].n; }).map(function (k) {
+      var o = by[k]; return [k, o.n, o.won, o.closed ? Math.round(o.won / o.closed * 100) + '%' : '-', money(r2(o.money))];
+    }));
+
+    box.appendChild(el('h3', 'All leads'));
+    newestFirst(items).forEach(function (l) {
+      var wrap = el('div', null, 'msg');
+      wrap.appendChild(el('b', l.name + (l.phone ? ' - ' + l.phone : '')));
+      wrap.appendChild(el('div', [l.date ? shortDate(l.date) : '', l.source, l.wants].filter(String).join(' - '), 'muted'));
+      var row = el('div', null, 'line logrow');
+      var st = logSelect(LEAD_STATUS, l.status || 'New'); st.setAttribute('aria-label', 'Status of ' + l.name);
+      var val = logInput('number', 'Job value $', 0, l.value || ''); val.setAttribute('aria-label', 'Job value for ' + l.name);
+      var note = logInput('text', 'Note', 200, l.note); note.setAttribute('aria-label', 'Note for ' + l.name);
+      st.addEventListener('change', function () { logSave('lead', { id: l.id, status: st.value }, logsTab); });
+      val.addEventListener('change', function () { logSave('lead', { id: l.id, value: val.value }, logsTab); });
+      note.addEventListener('change', function () { logSave('lead', { id: l.id, note: note.value }); });
+      var make = el('button', 'Add as customer', 'alt small'); make.type = 'button';
+      make.addEventListener('click', function () {
+        showTab('cust'); $('newCard').hidden = false; $('sendBox').hidden = true;
+        $('nName').value = l.name; $('nPhone').value = l.phone; $('nPin').value = ''; $('nJob').value = l.wants.substring(0, 80);
+        window.scrollTo(0, 0); $('nPin').focus();
+      });
+      [st, val, note, make, logDelete('lead', l.id)].forEach(function (x) { row.appendChild(x); });
+      wrap.appendChild(row); box.appendChild(wrap);
+    });
+  }
+
+  function csvCell(v) { var t = String(v == null ? '' : v); if (/^[=+\-@]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; }
+
+  function tripsView(box, items) {
+    box.appendChild(el('h2', 'Mileage'));
+    box.appendChild(el('p', 'Log business trips as you go, with the date, where and why. Ask your tax preparer which trips count and what rate to use.', 'muted'));
+    var date = logInput('date', '', 0, ldate()), job = logInput('text', 'Customer or job', 80), purpose = logInput('text', 'Site visit, lumber pickup', 120);
+    var miles = logInput('number', 'Round trip miles'), note = logInput('text', 'From / to', 200);
+    var list = el('datalist'); list.id = 'logJobs';
+    [].forEach.call($('cust').options, function (o) { var x = el('option'); x.value = o.text.replace(/ \(inactive\)$/, ''); list.appendChild(x); });
+    job.setAttribute('list', 'logJobs'); box.appendChild(list);
+    logForm(box, [['Date', date], ['Customer or job', job], ['Why', purpose], ['Miles', miles], ['From / to', note]], 'Add trip', function () {
+      if (!(Number(miles.value) > 0)) { banner('Enter the miles.', 'err'); return; }
+      return logSave('trip', { date: date.value, job: job.value, purpose: purpose.value, miles: miles.value, note: note.value }, logsTab);
+    });
+    if (!items.length) { box.appendChild(el('p', 'No trips yet.', 'muted')); return; }
+
+    var years = [];
+    items.forEach(function (t) { var y = (t.date || '').substring(0, 4); if (y && years.indexOf(y) < 0) years.push(y); });
+    years.sort().reverse();
+    if (years.indexOf(logYear) < 0) logYear = years[0] || '';
+    var mine = newestFirst(items.filter(function (t) { return (t.date || '').substring(0, 4) === logYear; }));
+    var total = 0; mine.forEach(function (t) { total += t.miles; });
+
+    var bar = el('div', null, 'bar'); bar.style.marginTop = '14px';
+    var ys = logSelect(years, logYear); ys.style.width = 'auto'; ys.setAttribute('aria-label', 'Year');
+    ys.addEventListener('change', function () { logYear = ys.value; logsTab(); });
+    var rate = logInput('number', 'Rate per mile $'); rate.style.width = '150px'; rate.setAttribute('aria-label', 'Rate per mile');
+    try { rate.value = localStorage.getItem('flfc_office_mile_rate') || ''; } catch (e) {}
+    var sum = el('b', '');
+    function paint() { var r = Number(rate.value) || 0; sum.textContent = r2(total) + ' miles in ' + logYear + (r > 0 ? ' x $' + (Math.abs(r * 100 - Math.round(r * 100)) < 1e-9 ? r.toFixed(2) : r) + ' = ' + money(r2(total * r)) : ''); }
+    rate.addEventListener('input', function () { try { localStorage.setItem('flfc_office_mile_rate', rate.value); } catch (e) {} paint(); });
+    var csv = el('button', 'Download CSV', 'alt small'); csv.type = 'button';
+    csv.addEventListener('click', function () {
+      var rows = [['Date', 'Customer or job', 'Why', 'Miles', 'From / to']].concat(mine.slice().reverse().map(function (t) { return [t.date, t.job, t.purpose, t.miles, t.note]; }));
+      var blob = new Blob([rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n')], { type: 'text/csv' });
+      var a = el('a'); a.href = URL.createObjectURL(blob); a.download = 'flfc-mileage-' + logYear + '.csv';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+    });
+    bar.appendChild(ys); bar.appendChild(rate); bar.appendChild(sum); bar.appendChild(csv); box.appendChild(bar); paint();
+    logTable(box, ['Date', 'Customer or job', 'Why', 'Miles', 'From / to', ''], mine.map(function (t) {
+      return [shortDate(t.date), t.job, t.purpose, t.miles, t.note, logDelete('trip', t.id)];
+    }));
+  }
+
+  function certsView(box, items) {
+    box.appendChild(el('h2', 'Insurance and licenses'));
+    box.appendChild(el('p', 'Your subcontractors and your own policies. You are reminded 30 days before one expires. Get the new certificate before they work again.', 'muted'));
+    var who = logInput('text', 'Company or person', 80), type = logSelect(CERT_TYPES), exp = logInput('date'), note = logInput('text', 'Policy number, agent', 200);
+    logForm(box, [['Who', who], ['What', type], ['Expires', exp], ['Note', note]], 'Add', function () {
+      if (!who.value.trim()) { banner('Enter who it belongs to.', 'err'); return; }
+      if (!exp.value) { banner('Enter the date it expires.', 'err'); return; }
+      return logSave('cert', { who: who.value, type: type.value, expires: exp.value, note: note.value }, logsTab);
+    });
+    if (!items.length) { box.appendChild(el('p', 'Nothing on file yet.', 'muted')); return; }
+    var soon = new Date(); soon.setDate(soon.getDate() + 30);
+    var soonIso = soon.getFullYear() + '-' + ('0' + (soon.getMonth() + 1)).slice(-2) + '-' + ('0' + soon.getDate()).slice(-2);
+    logTable(box, ['Who', 'What', 'Expires', 'Status', 'Note', ''], items.slice().sort(function (a, b) { return a.expires < b.expires ? -1 : 1; }).map(function (c) {
+      var d = logInput('date', '', 0, c.expires); d.setAttribute('aria-label', 'Expiry date for ' + c.who);
+      d.addEventListener('change', function () { if (d.value) logSave('cert', { id: c.id, expires: d.value }, logsTab); });
+      var bad = c.expires && c.expires < ldate(), near = !bad && c.expires && c.expires <= soonIso;
+      var st = el('b', !c.expires ? 'No date' : bad ? 'EXPIRED' : near ? 'Expiring soon' : 'Current');
+      st.style.color = bad || near ? 'var(--red)' : '#2e6b34';
+      return [c.who, c.type, d, st, c.note, logDelete('cert', c.id)];
+    }));
+  }
+
+  function checksView(box, items) {
+    box.appendChild(el('h2', 'Warranty check-ins'));
+    box.appendChild(el('p', 'Completed jobs come up 11 months after they finished, so you can ask how the work is holding up. Nothing is sent unless you send it.', 'muted'));
+    if (!items.length) { box.appendChild(el('p', 'No completed jobs are waiting for a check-in.', 'muted')); return; }
+    items.forEach(function (f) {
+      var wrap = el('div', null, 'msg');
+      var head = el('b', f.name + ' - ' + f.job); wrap.appendChild(head);
+      var when = el('div', (f.dueNow ? 'Due now. ' : 'Due ' + fullDate(f.due) + '. ') + 'Completed ' + fullDate(f.completed) + (f.guessed ? ' (best guess, correct it below)' : '') + (f.phone ? '. ' + f.phone : ''), 'muted');
+      if (f.dueNow) { when.style.color = 'var(--red)'; when.style.fontWeight = 'bold'; }
+      wrap.appendChild(when);
+      var first = (f.name || '').split(/\s+/)[0] || 'there';
+      var what = !f.job || /^tbd$/i.test(f.job) ? 'your project' : f.job;
+      var text = 'Hi ' + first + ', this is Fourth Light Farm Construction. It has been a while since we finished ' + what + '. How is everything holding up? If anything needs a look, or you have another project in mind, call or text (603) 265-1380.';
+      var bar = el('div', null, 'bar'); bar.style.marginTop = '6px';
+      var cp = el('button', 'Copy text message', 'alt small'); cp.type = 'button';
+      cp.addEventListener('click', function () { copyText(text, cp); });
+      bar.appendChild(cp);
+      if (f.email) {
+        var em = el('button', 'Open email draft', 'alt small'); em.type = 'button';
+        em.addEventListener('click', function () { location.href = 'mailto:' + encodeURIComponent(f.email) + '?subject=' + encodeURIComponent('Checking in on your project') + '&body=' + encodeURIComponent(text); });
+        bar.appendChild(em);
+      }
+      function act(what, extra) {
+        var p = { id: f.id, jobId: f.jobId, what: what }; if (extra) p.date = extra;
+        call('setFollowup', p).then(function (d) { if (!d.ok) { banner(d.error, 'err'); return; } logsTab(); });
+      }
+      var done = el('button', 'Done', 'go small'); done.type = 'button';
+      twoTap(done, 'Done', 'Tap again: checked in', function () { act('done'); });
+      var later = el('button', 'Ask me in 3 months', 'alt small'); later.type = 'button';
+      later.addEventListener('click', function () { act('later'); });
+      var lab = el('label', null, 'show'), dt = logInput('date', '', 0, f.completed); dt.style.width = 'auto';
+      lab.appendChild(document.createTextNode('Completed on ')); lab.appendChild(dt);
+      dt.addEventListener('change', function () { if (dt.value) act('completed', dt.value); });
+      bar.appendChild(done); bar.appendChild(later); bar.appendChild(lab);
+      wrap.appendChild(bar); box.appendChild(wrap);
+    });
+  }
+  $('tabLogs').addEventListener('click', function () { showTab('logs'); });
+
   var curTab = 'cust';
   function showTab(which) {
     curTab = which;
-    $('custTab').hidden = which !== 'cust'; $('outTab').hidden = which !== 'out'; $('estTab').hidden = which !== 'est'; $('ohTab').hidden = which !== 'oh'; $('toolTab').hidden = which !== 'tool';
+    $('custTab').hidden = which !== 'cust'; $('outTab').hidden = which !== 'out'; $('estTab').hidden = which !== 'est'; $('ohTab').hidden = which !== 'oh'; $('toolTab').hidden = which !== 'tool'; $('logsTab').hidden = which !== 'logs';
     $('tabCust').className = which === 'cust' ? 'go' : 'alt';
     $('tabOut').className = which === 'out' ? 'go' : 'alt';
     $('tabEst').className = which === 'est' ? 'go' : 'alt';
     $('tabOh').className = which === 'oh' ? 'go' : 'alt';
     $('tabTool').className = which === 'tool' ? 'go' : 'alt';
+    $('tabLogs').className = which === 'logs' ? 'go' : 'alt';
     banner('');
     if (which === 'out') outreachTab();
     if (which === 'est') estimatorTab();
     if (which === 'oh') overheadTab();
     if (which === 'tool') toolsTab();
+    if (which === 'logs') logsTab();
+    if (which === 'cust' && key) loadReminders();
     if (window.helpRefresh) window.helpRefresh();
   }
   $('tabCust').addEventListener('click', function () { showTab('cust'); });
@@ -4749,6 +5045,7 @@
           ['Send their login', 'Two boxes appear. Copy the welcome message and the PIN message and send them as <i>two separate</i> texts or emails, so the link and the PIN are never in the same message.'],
           ['Open a customer', 'Pick their name in the drop-down at the top. Their jobs show as rows. Click a job row to open it.'],
           ['Add what the job costs', 'Inside the job, under <i>Line items</i>, type a Category and a Description, pick the type, type the Amount and click <i>Add line item</i>. <i>Original</i> is in the first quote, <i>Change order</i> is something the customer asked to change, <i>Added</i> is anything else.'],
+          ['Bill the deposit', 'After a customer accepts an estimate, the job shows a <i>Deposit</i> line. Check the percent and tap <i>Fill in the deposit invoice</i>. It only fills in the boxes. You still press <i>Create Stripe invoice</i> and send it.'],
           ['Keep them posted', 'Under <i>Project updates</i> type a short title and details and click <i>Add update</i>. Use <i>Photos and files</i> to add pictures.'],
           ['Invoice them', 'Open the <i>Send invoice email</i> card. Pick the job. The total fills in from the line items. Click <i>Create Stripe invoice</i>, then <i>Send me a preview</i> to read it, then <i>Send to customer</i>. If you just sent an estimate to their portal, tap one of the amount buttons (the total, or a payment milestone like the deposit) to fill the total in one tap.'],
           ['Answer change requests', 'On a line item in their portal the customer can tap <i>Request a change</i> (change, remove or add to it). It shows up under <i>Messages</i> marked <i>Change request</i>. Click <i>Start a change order</i> to open the Estimator with their request filled in, price it, send it to their portal job, then reply. A change order in their portal shows <i>Review and approve</i>: they type their name and tick the box, and it appears under the line item here as <i>Approved by</i> with the date. You also get an email.'],
@@ -4876,6 +5173,19 @@
         ex: '<b>Starter numbers:</b> 2 people x 40 hrs x 46 weeks = 3,680 paid hours. At 70% billable that is 2,576 billable hours.<br>$19,200 of yearly overhead / 2,576 hrs = <b>about $7.45</b> of overhead on every billed hour.<br>Add $57.14 of wage per billed hour and the job costs <b>$64.59 an hour</b>. For 10% profit you need <b>$71.77</b> an hour.',
         watch: ['<i>Billable %</i> is the share of paid hours you can charge for. Driving, quoting, buying material and rain days are not billable, so 60 to 75 is normal.', 'Burden is payroll tax, workers comp and benefits on top of wage.', 'Leave out materials and subs you charge straight to a job, so they are not counted twice.', 'Rows marked <i>starter numbers</i> are placeholders. Change any number and the mark goes away.']
       },
+      logs: {
+        t: 'Logs',
+        intro: 'Four running lists for the office: leads, mileage, insurance expiry dates and warranty check-ins. Only you see them.',
+        steps: [
+          ['Leads', 'Add every call or message with how they found you. Change the status to Quoted, Won or Lost, and type the job value when you win it. <i>By source</i> shows what pays off. <i>Add as customer</i> fills in the New customer form.'],
+          ['Mileage', 'Add the date, customer, reason and miles. Pick a year to see the total, type a rate per mile to see the dollar figure, and <i>Download CSV</i> for your tax preparer.'],
+          ['Insurance', 'Enter each certificate or license and its expiry date. When it is renewed, change the date.'],
+          ['Check-ins', 'A completed job comes up 11 months later. Copy the text or open the email draft, send it yourself, then tap <i>Done</i> twice.'],
+          ['Reminders', 'The <i>Reminders</i> card on the Customers tab shows anything due, and the weekly summary email lists it too.']
+        ],
+        ex: '<b>Lead:</b> a neighbor of a past customer calls about a deck. Add it with source <i>Referral</i>. When they hire you, mark it <b>Won</b> and type the job value.',
+        watch: ['A lead still marked <i>New</i> after 3 days shows up as a reminder.', 'Older completed jobs may show a guessed completion date. Correct it on the Check-ins list.', 'Ask your tax preparer what your mileage records need to include.']
+      },
       tool: {
         t: 'Tools',
         intro: 'A checklist of tools for each trade. Mark what you have, mark what you need to buy, and print a shopping list.',
@@ -4890,7 +5200,7 @@
         watch: ['These lists are saved on this device only.', 'The starter lists are suggestions. Remove or add tools until they match what FLFC really carries.']
       }
     };
-    var ORDER = [['cust', 'Customers'], ['out', 'Outreach'], ['est-estimate', 'Estimate'], ['est-takeoff', 'Plan takeoff'], ['est-prices', 'Price list'], ['est-quote', 'Quote'], ['est-results', 'Results'], ['oh', 'Overhead'], ['tool', 'Tools']];
+    var ORDER = [['cust', 'Customers'], ['out', 'Outreach'], ['logs', 'Logs'], ['est-estimate', 'Estimate'], ['est-takeoff', 'Plan takeoff'], ['est-prices', 'Price list'], ['est-quote', 'Quote'], ['est-results', 'Results'], ['oh', 'Overhead'], ['tool', 'Tools']];
     var isOpen = false, forced = null, el = document.getElementById('help'), btn = document.getElementById('tabHelp');
     function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
     function currentKey() {
