@@ -239,11 +239,13 @@
         <div class="bar" style="margin-top:12px"><button type="submit" class="go">Add customer</button><button type="button" class="alt" id="nCancel">Cancel</button></div>
       </form>
       <div id="sendBox" hidden>
-        <h3>Send to the customer</h3>
-        <div class="copybox" id="welcome"></div>
-        <button class="alt small" id="copyWelcome" style="margin-top:6px">Copy welcome message</button>
+        <h3>Welcome email</h3>
+        <p class="muted" id="welcomeTo" style="margin:0 0 6px"></p>
+        <textarea id="welcome" aria-label="Welcome email message" rows="20" maxlength="4000"></textarea>
+        <p class="muted" style="margin:6px 0">You can change any of the words first. Delete the PIN line if you would rather text the PIN separately.</p>
+        <div class="bar"><button type="button" class="go" id="sendWelcome">Send welcome email</button><button type="button" class="alt small" id="copyWelcome">Copy message</button></div>
         <div class="copybox" id="pinMsg"></div>
-        <button class="alt small" id="copyPin" style="margin-top:6px">Copy PIN message (send separately)</button>
+        <button class="alt small" id="copyPin" style="margin-top:6px">Copy PIN message (to text it)</button>
       </div>
     </section>
 
@@ -497,6 +499,43 @@
   $('cust').addEventListener('change', function () { loadCustomer(this.value); });
 
   // ---------- new customer ----------
+  var welcomeFor = null; // the customer the welcome email box belongs to
+  function welcomeMessage(name, pin) {
+    return ['Hi ' + name.split(' ')[0] + ',',
+      '',
+      'Thank you for choosing FLF Construction. We built a customer portal so you can follow your project online whenever you like.',
+      '',
+      'Open it here: https://flfconstruction.com/portal.html',
+      'Sign in with your name exactly as "' + name + '" and your 6-digit PIN.',
+      'Your PIN: ' + pin,
+      '',
+      'In your portal you can:',
+      '- See where each job stands, what comes next, and project updates',
+      '- See itemized costs and what has been invoiced, paid and is still due',
+      '- Review and accept your estimate',
+      '- Pay your invoices online',
+      '- Request a change, and approve change orders before the extra work goes ahead',
+      '- Add small touch-ups to the finish list as the job wraps up',
+      '- Send us a question and read our reply',
+      '',
+      'Questions? Call or text (603) 265-1380.',
+      '',
+      'Thank you,',
+      'Frank Zumbo',
+      'FLF Construction'].join('\n');
+  }
+  $('sendWelcome').addEventListener('click', function () {
+    var btn = this, w = welcomeFor;
+    if (!w) return;
+    btn.disabled = true; btn.textContent = 'Sending…';
+    call('sendWelcomeEmail', { id: w.id, message: $('welcome').value, confirmSend: true }).then(function (d) {
+      if (welcomeFor !== w) return; // another customer was added while this was sending
+      if (!d.ok) { btn.disabled = false; btn.textContent = 'Send welcome email'; banner(d.error, 'err'); return; }
+      btn.textContent = 'Sent';
+      $('welcomeTo').textContent = 'Sent to ' + d.email + '. A copy went to you.';
+      banner('Welcome email sent to ' + w.name + '.', 'ok');
+    });
+  });
   $('btnNew').addEventListener('click', function () {
     $('newCard').hidden = !$('newCard').hidden; $('sendBox').hidden = true;
     if (!$('newCard').hidden) { $('nPin').value = ''; $('nName').focus(); }
@@ -513,15 +552,19 @@
     call('addCustomer', { name: name, pin: pin, phone: $('nPhone').value, email: $('nEmail').value, address: $('nAddr').value, job: $('nJob').value }).then(function (d) {
       if (!d.ok) { banner(d.error, 'err'); return; }
       banner('Added ' + name + '.', 'ok');
-      var first = name.split(' ')[0];
-      $('welcome').textContent = 'Hi ' + first + ', you can follow your project online at flfconstruction.com. Click "Customer Portal" at the top of the page, then enter your name exactly as "' + name + '" and your 6-digit PIN. You will see your jobs, costs, invoices and updates, and you can ask us questions right there. I will send your PIN in a separate message. - Fourth Light Farm Construction';
+      var email = $('nEmail').value.trim();
+      welcomeFor = { id: d.id, name: name };
+      $('welcome').value = welcomeMessage(name, pin);
+      $('welcomeTo').textContent = email ? 'To: ' + email : 'No email entered. Add it on their card below, then press Send.';
+      $('sendWelcome').disabled = false;
+      $('sendWelcome').textContent = 'Send welcome email';
       $('pinMsg').textContent = 'Your Customer Portal PIN: ' + pin;
       $('sendBox').hidden = false;
       ['nName', 'nPhone', 'nEmail', 'nAddr', 'nJob', 'nPin'].forEach(function (i) { $(i).value = ''; });
       refreshList(d.id).then(function () { loadCustomer(d.id); });
     });
   });
-  $('copyWelcome').addEventListener('click', function () { copyText($('welcome').textContent, this); });
+  $('copyWelcome').addEventListener('click', function () { copyText($('welcome').value, this); });
   $('copyPin').addEventListener('click', function () { copyText($('pinMsg').textContent, this); });
 
   // ---------- messages ----------
@@ -5042,7 +5085,7 @@
         intro: 'This is where each customer lives. A customer signs in to the portal with their private link and a 6-digit PIN, and they only ever see their own jobs, costs, invoices and updates.',
         steps: [
           ['Add the customer', 'Click <b style="display:inline">New customer</b>. Fill in name, phone, email and address. Type a 6-digit PIN or click <i>Random</i>. Click <i>Add customer</i>.'],
-          ['Send their login', 'Two boxes appear. Copy the welcome message and the PIN message and send them as <i>two separate</i> texts or emails, so the link and the PIN are never in the same message.'],
+          ['Send the welcome email', 'A ready-written welcome email appears with the portal link, their PIN and what they can do there. Change any words you like and click <i>Send welcome email</i>. A copy comes to you. To keep the PIN out of the email, delete that line and text the PIN message instead.'],
           ['Open a customer', 'Pick their name in the drop-down at the top. Their jobs show as rows. Click a job row to open it.'],
           ['Add what the job costs', 'Inside the job, under <i>Line items</i>, type a Category and a Description, pick the type, type the Amount and click <i>Add line item</i>. <i>Original</i> is in the first quote, <i>Change order</i> is something the customer asked to change, <i>Added</i> is anything else.'],
           ['Bill the deposit', 'After a customer accepts an estimate, the job shows a <i>Deposit</i> line. Check the percent and tap <i>Fill in the deposit invoice</i>. It only fills in the boxes. You still press <i>Create Stripe invoice</i> and send it.'],
