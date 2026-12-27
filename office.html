@@ -80,7 +80,11 @@
     .sinv { padding:10px 0; border-bottom:1px solid #eee; }
     .sinv .bar { margin-top:6px; }
     .sinv select { flex:0 1 190px; width:auto; padding:4px 8px; font-size:13px; }
-    .logline { display:grid; grid-template-columns:120px 120px 1fr; gap:4px 10px; padding:5px 0; border-bottom:1px solid #f0ece0; font-size:12.5px; }
+    .logitem { display:flex; align-items:flex-start; gap:10px; padding:5px 0; border-bottom:1px solid #f0ece0; }
+    .logitem input[type=checkbox] { flex:none; width:18px; height:18px; margin:0; accent-color:var(--brown); }
+    .logline { flex:1; min-width:0; overflow-wrap:anywhere; display:grid; grid-template-columns:120px 120px 1fr; gap:4px 10px; font-size:12.5px; }
+    label.logall { display:flex; align-items:center; gap:6px; margin:0; }
+    label.logall input { width:18px; height:18px; margin:0; accent-color:var(--brown); }
     .logline b { color:var(--brown); }
     @media (max-width:760px) { .logline { grid-template-columns:1fr; } }
     .pill.warn { background:#f4d9a8; color:#6b3d00; }
@@ -910,8 +914,41 @@
     var list = el('div'); body.appendChild(list);
     body.appendChild(mb.node);
     body.appendChild(el('h3', 'Log'));
+    // Tick log lines and delete them (repeats, old tries). Delete needs a second tap.
+    var logBar = el('div', null, 'bar'); logBar.hidden = true;
+    var allLab = el('label', null, 'logall');
+    var allCb = el('input'); allCb.type = 'checkbox';
+    allLab.appendChild(allCb); allLab.appendChild(document.createTextNode(' Select all'));
+    var delBtn = el('button', 'Delete selected', 'alt small'); delBtn.type = 'button';
+    var picked = el('span', '', 'muted');
+    logBar.appendChild(allLab); logBar.appendChild(delBtn); logBar.appendChild(picked);
+    body.appendChild(logBar);
+    var logMsg = msgBox(); body.appendChild(logMsg.node);
     var logBox = el('div'); body.appendChild(logBox);
     var loaded = false;
+    var ticks = []; // { box, row, at } for each log line shown
+
+    function chosen() { return ticks.filter(function (t) { return t.box.checked; }); }
+    var disarmDel = twoTap(delBtn, 'Delete selected', 'Tap again to delete', function () {
+      var list = chosen().map(function (t) { return { row: t.row, at: t.at }; });
+      delBtn.disabled = true;
+      call('removeLog', { id: c.id, entries: list }).then(function (d) {
+        if (!d.ok) { delBtn.disabled = false; logMsg.say(d.error, 'err'); return; }
+        logMsg.say('Deleted ' + d.removed + ' log line' + (d.removed === 1 ? '' : 's') + '.', 'ok');
+        loadLog();
+      });
+    });
+    function showPicked() {
+      var n = chosen().length;
+      disarmDel();
+      delBtn.disabled = !n;
+      picked.textContent = n ? n + ' selected' : '';
+      allCb.checked = n > 0 && n === ticks.length;
+    }
+    allCb.addEventListener('change', function () {
+      ticks.forEach(function (t) { t.box.checked = allCb.checked; });
+      showPicked();
+    });
 
     function jobName(id) {
       var n = '';
@@ -920,17 +957,28 @@
     }
     function loadLog() {
       call('getLog', { id: c.id, limit: 30 }).then(function (d) {
-        logBox.innerHTML = '';
+        logBox.innerHTML = ''; ticks = []; logBar.hidden = true;
         if (!d.ok) { logBox.appendChild(el('p', d.error, 'muted')); return; }
-        if (!d.log.length) logBox.appendChild(el('p', 'Nothing logged yet. Creating, emailing, linking and voiding invoices will show up here.', 'muted'));
+        if (!d.log.length) logBox.appendChild(el('p', 'Nothing in the log. Creating, emailing, linking and voiding invoices will show up here.', 'muted'));
         d.log.forEach(function (x) {
+          var item = el('div', null, 'logitem');
           var r = el('div', null, 'logline');
           r.appendChild(el('span', x.time, 'muted'));
           r.appendChild(el('b', x.action));
           var what = [x.number, x.amount ? money(x.amount) : '', x.job, x.detail].filter(function (s) { return s; }).join(' · ');
           r.appendChild(el('span', what));
-          logBox.appendChild(r);
+          if (x.row) { // an older script sends no row number, so there is nothing to tick yet
+            var box = el('input'); box.type = 'checkbox';
+            box.setAttribute('aria-label', 'Select log line: ' + x.time + ' ' + x.action + ' ' + what);
+            box.addEventListener('change', showPicked);
+            item.appendChild(box);
+            ticks.push({ box: box, row: x.row, at: x.at });
+          }
+          item.appendChild(r);
+          logBox.appendChild(item);
         });
+        logBar.hidden = !ticks.length;
+        showPicked();
       });
     }
     var statusWord = { open: 'Open (unpaid)', paid: 'Paid', void: 'Void', uncollectible: 'Uncollectible' };
@@ -5091,6 +5139,7 @@
           ['Bill the deposit', 'After a customer accepts an estimate, the job shows a <i>Deposit</i> line. Check the percent and tap <i>Fill in the deposit invoice</i>. It only fills in the boxes. You still press <i>Create Stripe invoice</i> and send it.'],
           ['Keep them posted', 'Under <i>Project updates</i> type a short title and details and click <i>Add update</i>. Use <i>Photos and files</i> to add pictures.'],
           ['Invoice them', 'Open the <i>Send invoice email</i> card. Pick the job. The total fills in from the line items. Click <i>Create Stripe invoice</i>, then <i>Send me a preview</i> to read it, then <i>Send to customer</i>. If you just sent an estimate to their portal, tap one of the amount buttons (the total, or a payment milestone like the deposit) to fill the total in one tap.'],
+          ['Tidy the log', 'Open <i>Stripe invoices and log</i>. Tick the lines you do not need, such as repeats, then tap <i>Delete selected</i> and tap again to confirm. They leave this list. The office still keeps them in the sheet, so it does not forget what was already emailed.'],
           ['Answer change requests', 'On a line item in their portal the customer can tap <i>Request a change</i> (change, remove or add to it). It shows up under <i>Messages</i> marked <i>Change request</i>. Click <i>Start a change order</i> to open the Estimator with their request filled in, price it, send it to their portal job, then reply. A change order in their portal shows <i>Review and approve</i>: they type their name and tick the box, and it appears under the line item here as <i>Approved by</i> with the date. You also get an email.'],
           ['Follow up on change orders', 'Any change order the customer has not approved shows in the <i>Change orders waiting on customers</i> card at the top, with how many days and whether they opened it. Use <i>Copy text message</i> or <i>Open email draft</i> to nudge them. On each job, the contract line shows the original price plus approved change orders.'],
           ['Ask for acceptance', 'Set <i>Price good through</i> first: after that date the customer cannot accept online. On a job, tick <i>Ask the customer to accept this estimate in their portal</i>. They see a <i>Review and accept</i> box, type their name and tick it. You get an email and the job shows <i>Accepted by</i>. If you change the estimate later they are asked again. Then send the deposit invoice.'],
