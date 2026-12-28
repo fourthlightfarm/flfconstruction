@@ -69,11 +69,33 @@
     .pill.done { background:var(--tan); }
     .jobbody { padding:0 14px 14px; }
     .line { display:grid; gap:6px; align-items:center; padding:8px 0; border-bottom:1px solid #eee; }
-    .line.li { grid-template-columns:1.1fr 2fr .9fr .8fr auto auto; }
-    .line.iv { grid-template-columns:.9fr .8fr .8fr 1.6fr 1.4fr auto auto; }
-    .line.up { grid-template-columns:1.4fr 2.4fr auto auto; }
-    @media (max-width:760px) { .line.li, .line.iv, .line.up { grid-template-columns:1fr 1fr; } }
-    .show { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); margin:0; font-weight:400; white-space:nowrap; }
+    /* The saved rows and the empty "add" row under them share these columns, so they line up.
+       The last two columns are "Show to customer" and "Delete"; the Add button covers both. */
+    .line.li { grid-template-columns:minmax(0,1.1fr) minmax(0,2fr) minmax(0,.9fr) minmax(0,.8fr) 128px 80px; }
+    .line.iv { grid-template-columns:minmax(0,.9fr) minmax(0,.8fr) minmax(0,.8fr) minmax(0,1.6fr) minmax(0,1.4fr) 128px 80px; }
+    .line.up { grid-template-columns:minmax(0,1.4fr) minmax(0,2.4fr) 128px 80px; }
+    .line.li > button.go, .line.iv > button.go, .line.up > button.go { grid-column:span 2; }
+    .line.cost { grid-template-columns:160px minmax(0,1.6fr) 130px 120px minmax(0,1.4fr) 214px; }
+    .line.punch { grid-template-columns:minmax(0,1fr) 214px; }
+    .line.item { display:flex; align-items:center; gap:10px; }
+    .line.item > :first-child { flex:1 1 auto; min-width:0; }
+    /* Rows re-arrange by the room they really have, which is less than the window when Help is open. */
+    .jobbody, #logsTab { container-type:inline-size; }
+    @container (max-width:880px) {
+      .line.cost { grid-template-columns:repeat(3,minmax(0,1fr)); }
+      .line.iv { grid-template-columns:repeat(6,minmax(0,1fr)); }
+      .line.iv > * { grid-column:span 2; }
+      .line.iv > :nth-child(n+4) { grid-column:span 3; }
+      .line.iv > button.go { grid-column:1 / -1; }
+      .line.li { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+    }
+    @container (max-width:560px) {
+      .line.up, .line.cost { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+      .line.cost > :nth-child(5), .line.cost > button { grid-column:1 / -1; }
+      .line.punch { grid-template-columns:1fr; }
+    }
+    .show { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); margin:0; font-weight:400; }
+    .line > .show { white-space:nowrap; }
     .saved { outline:2px solid var(--green); }
     .msg { padding:10px 0; border-bottom:1px solid #eee; }
     .copybox { background:var(--cream); border:1px solid var(--line); border-radius:6px; padding:10px; margin-top:6px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; }
@@ -135,7 +157,8 @@
     /* Overhead tab */
     #logsTab table { width:100%; border-collapse:collapse; font-size:14px; }
     #logsTab th, #logsTab td { text-align:left; padding:5px 6px; border-bottom:1px solid #eee; }
-    .logrow { grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); }
+    .logrow { grid-template-columns:150px 150px minmax(0,1fr) 170px 56px; }
+    @container (max-width:640px) { .logrow { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } }
     #ohTab table { width:100%; border-collapse:collapse; }
     #ohTab th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); padding:3px 4px; }
     #ohTab td { padding:3px; vertical-align:middle; }
@@ -190,6 +213,22 @@
       body.estprint #printRoot { display:block !important; }
       body.estprint { background:#fff; }
     }
+    /* Uniform forms. One height for every box you type or pick in, and for the buttons beside them. */
+    input:not([type=checkbox]):not([type=radio]):not([type=file]), select { height:38px; }
+    .bar:has(> input:not([type=checkbox]):not([type=radio]), > select, > label > input[type=date]) > button, .line button, .tl-add > button, .rowf button, #logsTab td button { min-height:38px; }
+    #estTab td:has(> [data-sp]) { white-space:nowrap; }
+    /* A tag under a description must not push that box higher than the rest of its row. */
+    #estTab tr[data-id] > td { vertical-align:top; }
+    #estTab tr[data-id] > td.num > span { display:inline-block; line-height:32px; }
+    /* Tables and the small pickers use one compact height instead. */
+    #estTab td input:not([type=checkbox]), #estTab td select, #ohTab td input:not([type=checkbox]), #ohTab td select,
+    #estTab .meas input:not([type=checkbox]), #estTab .meas select { height:32px; }
+    #estTab td button, #ohTab td button { min-height:32px; }
+    .sinv select { height:30px; }
+    /* Side-by-side fields: a label that wraps to two lines no longer pushes its box below the others. */
+    .grid2:has(> div > label) { row-gap:0; }
+    .grid2 > div:has(> label) { display:grid; grid-template-rows:subgrid; grid-row:span 3; row-gap:0; align-content:start; }
+    .grid2 > div:has(> label) > label { align-self:end; }
     [hidden] { display:none !important; }
   </style>
 </head>
@@ -724,7 +763,7 @@
     var due = el('input'); due.type = 'date';
     field('Due date (optional)', due);
     var line = el('input'); line.maxLength = 200; line.placeholder = 'Job name';
-    field('Stripe invoice line (what the customer sees)', line);
+    field('Invoice line (customer sees)', line);
     function syncLine() {
       if (line.dataset.edited) return;
       var o = jobs.length ? jobSel.options[jobSel.selectedIndex] : null;
@@ -1356,8 +1395,8 @@
     body.appendChild(el('h3', 'Finish list' + (punch.length ? ' (' + openP + ' to do of ' + punch.length + ')' : '')));
     if (!punch.length) body.appendChild(el('p', 'Nothing yet. The customer can add items in their portal, or add one yourself below.', 'muted'));
     punch.forEach(function (p) {
-      var pr = el('div', null, 'line'); pr.style.alignItems = 'center';
-      var pl = el('label', null, 'show'); pl.style.flex = '1 1 auto';
+      var pr = el('div', null, 'line item');
+      var pl = el('label', null, 'show');
       var pcb = el('input'); pcb.type = 'checkbox'; pcb.checked = p.done;
       pl.appendChild(pcb);
       var ptx = el('span', ' ' + p.text); if (p.done) ptx.style.textDecoration = 'line-through'; pl.appendChild(ptx);
@@ -1375,7 +1414,7 @@
       });
       pr.appendChild(pl); pr.appendChild(pdel); body.appendChild(pr);
     });
-    var pa = el('div', null, 'line li');
+    var pa = el('div', null, 'line punch');
     var pin = el('input'); pin.placeholder = 'Add a finish-list item'; pin.maxLength = 200;
     var pbtn = el('button', 'Add to finish list', 'go small');
     pbtn.addEventListener('click', function () {
@@ -1566,8 +1605,8 @@
     body.appendChild(el('h3', 'Material purchases' + (mine.length ? ' (' + money(r2(tot)) + ')' : '')));
     body.appendChild(el('p', 'Office only, the customer never sees these. Log what you really paid at the store or for the dump. Results compares it with the estimate.', 'muted'));
     mine.forEach(function (c) {
-      var r = el('div', null, 'line'); r.style.alignItems = 'center';
-      var t = el('span', shortDate(c.date) + '  ' + (c.store || 'Purchase') + (c.category && c.category !== 'Material' ? ' (' + c.category + ')' : '') + (c.note ? ' - ' + c.note : '')); t.style.flex = '1 1 auto';
+      var r = el('div', null, 'line item');
+      var t = el('span', shortDate(c.date) + '  ' + (c.store || 'Purchase') + (c.category && c.category !== 'Material' ? ' (' + c.category + ')' : '') + (c.note ? ' - ' + c.note : ''));
       var tail = el('div'); tail.style.cssText = 'display:flex;gap:8px;align-items:center';
       var a = el('b', money(r2(c.amount)));
       var d = el('button', '×', 'small danger'); d.title = 'Delete this purchase'; d.style.width = 'auto';
@@ -1577,7 +1616,7 @@
     var billed = 0; cur.items.forEach(function (i) { if (i.job === j.id && i.visible && /material/i.test(i.category || '')) billed += i.amount; });
     var logged = 0; mine.forEach(function (c) { if (c.category === 'Material') logged += c.amount; });
     if (mine.length && billed > 0) body.appendChild(el('p', 'Customer line items marked Material: ' + money(r2(billed)) + '. Material purchases logged: ' + money(r2(logged)) + '. Difference: ' + (billed >= logged ? '+' : '-') + money(r2(Math.abs(billed - logged))) + '.', 'muted'));
-    var add = el('div', null, 'line li');
+    var add = el('div', null, 'line cost');
     var dt = el('input'); dt.type = 'date'; dt.value = ldate();
     var sto = el('input'); sto.placeholder = 'Store (Home Depot)'; sto.maxLength = 60;
     var cat = el('select'); ['Material', 'Dump', 'Other'].forEach(function (o) { cat.appendChild(el('option', o)); });
