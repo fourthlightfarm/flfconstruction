@@ -179,6 +179,9 @@
     #estTab .totals .big { font-size:18px; font-weight:700; color:var(--brown); border-top:2px solid var(--brown); padding-top:6px; margin-top:4px; }
     #estTab .tk { display:grid; grid-template-columns:1fr 290px; gap:12px; align-items:start; }
     @media (max-width:860px) { #estTab .tk { grid-template-columns:1fr; } }
+    #estTab .satmap { display:block; width:100%; height:80vh; min-height:620px; border:1px solid var(--sage); border-radius:8px; background:#1f2937; margin-top:10px; }
+    #e-sat-meas { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr)); gap:8px; align-items:start; }
+    #e-sat-meas .meas { margin-bottom:0; }
     #estTab .tools { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px; }
     #estTab .stage { border:1px solid var(--sage); background:#6f6f6f; border-radius:8px; overflow:auto; height:60vh; min-height:340px; }
     #estTab .stage .wrap { position:relative; display:inline-block; line-height:0; }
@@ -3257,7 +3260,7 @@
     function skeleton() {
       return '' +
       '<div class="bar sub" id="e-sub">' +
-        '<button data-sub="estimate">Estimate</button><button data-sub="takeoff">Plan takeoff</button><button data-sub="prices">Price list</button><button data-sub="quote">Quote &amp; portal</button><button data-sub="results">Results</button>' +
+        '<button data-sub="estimate">Estimate</button><button data-sub="takeoff">Plan takeoff</button><button data-sub="sat">Satellite measure</button><button data-sub="prices">Price list</button><button data-sub="quote">Quote &amp; portal</button><button data-sub="results">Results</button>' +
         '<span class="muted" style="margin-left:auto">Total: <b id="e-hdr">$0.00</b></span>' +
       '</div>' +
       '<div class="muted" id="e-status" style="margin-top:6px"></div>' +
@@ -3282,7 +3285,7 @@
           '<div><label id="e-qa-lbl">Quantity</label><input id="e-qa-qty" type="number" min="0" step="any"></div>' +
           '<div><label>Waste %</label><input id="e-qa-waste" type="number" min="0" step="any" value="10"></div>' +
           '<div class="fix"><button class="go" id="e-qa-add">Add to estimate</button></div></div>' +
-          '<p class="muted">Adds a labor line and the material lines from the Price list. Parts are rounded up to whole boxes, bags and sheets. Measure quantities off a plan in Plan takeoff.</p></section>' +
+          '<p class="muted">Adds a labor line and the material lines from the Price list. Parts are rounded up to whole boxes, bags and sheets. Measure quantities off a plan in Plan takeoff, or off the map in Satellite measure.</p></section>' +
         '<section class="card" id="e-bu-card"><h2>Job bundles</h2><div class="rowf">' +
           '<div style="flex:2 1 220px"><label>Bundle</label><select id="e-bu-sel"></select></div>' +
           '<div><label>Waste %</label><input id="e-bu-waste" type="number" min="0" step="any" value="10"></div>' +
@@ -3359,6 +3362,21 @@
           '<div id="e-meas" style="margin-top:10px"></div><div class="muted" id="e-meas-empty">No measurements yet.</div>' +
         '</div></div></section></div>' +
 
+      '<div id="e-sec-sat" hidden><section class="card"><h2>Satellite measure</h2>' +
+        '<p class="muted">Draw on the map below, then type the reading from the map\'s side panel into <b>Reading</b>. The map is satellitearea.com, a separate website, so its numbers cannot fill in by themselves.</p>' +
+        '<div class="tools"><span id="e-sat-addr" class="muted"></span><button class="alt small" id="e-sat-copy" hidden>Copy address</button><a href="https://satellitearea.com/" target="_blank" rel="noopener noreferrer">Open the map in its own tab</a></div>' +
+        '<div class="rowf">' +
+          '<div style="flex:2 1 170px"><label>Name</label><input id="e-sat-label" placeholder="Deck, lawn, fence run"></div>' +
+          '<div style="flex:0 1 110px"><label>Measured</label><select id="e-sat-type"><option value="area">Area</option><option value="len">Length</option></select></div>' +
+          '<div style="flex:1 1 120px"><label>Reading</label><input id="e-sat-val" placeholder="e.g. 1,250"></div>' +
+          '<div style="flex:0 1 110px"><label>Unit</label><select id="e-sat-unit"></select></div>' +
+          '<div style="flex:1 1 130px" id="e-sat-perwrap"><label>Perimeter (optional)</label><input id="e-sat-per" placeholder="e.g. 140 ft"></div>' +
+          '<div class="fix"><button class="go" id="e-sat-save">Save measurement</button></div></div>' +
+        '<div class="rowf" style="margin-top:8px"><div style="flex:0 1 260px"><label>Waste % added when sent to the estimate</label><input id="e-sat-waste" type="number" min="0" step="any" value="10"></div></div>' +
+        '<div id="e-sat-meas" style="margin-top:10px"></div>' +
+        '<iframe id="e-sat-map" class="satmap" title="Satellite area map" data-src="https://satellitearea.com/" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals" allow="geolocation; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>' +
+      '</section></div>' +
+
       '<div id="e-sec-prices" hidden>' +
         '<section class="card"><h2>Rates</h2><div class="grid2">' +
           '<div><label>Labor rate ($/hr)</label><input id="e-r-labor" type="number" min="0" step="any"></div>' +
@@ -3433,7 +3451,8 @@
     function showSub(name) {
       sub = name;
       $$('#e-sub [data-sub]').forEach(function (b) { b.className = b.dataset.sub === name ? 'go small' : 'alt small'; });
-      ['estimate', 'takeoff', 'prices', 'quote', 'results'].forEach(function (n) { $e('sec-' + n).hidden = n !== name; });
+      ['estimate', 'takeoff', 'sat', 'prices', 'quote', 'results'].forEach(function (n) { $e('sec-' + n).hidden = n !== name; });
+      if (name === 'sat') showSat();
       if (name === 'results') renderResults();
       if (name === 'estimate') renderEstimate();
       if (name === 'takeoff') { ensurePdfJs(); renderMeas(); drawOverlay(); updateScaleStatus(); }
@@ -4157,6 +4176,7 @@
       return [x, y];
     }
     function measValue(m) {
+      if (m.sat) return { v: m.sat.v, u: m.type === 'len' ? 'LF' : 'SF' };
       if (m.type === 'cnt') return { v: m.pts.length, u: 'EA' };
       var c = calFor(m.page); if (!c) return null;
       if (m.type === 'len') { var L = 0; for (var i = 1; i < m.pts.length; i++) L += Math.hypot(m.pts[i][0] - m.pts[i - 1][0], m.pts[i][1] - m.pts[i - 1][1]); return { v: L / c, u: 'LF' }; }
@@ -4213,9 +4233,12 @@
       area: [['sf', 'Area (SF)'], ['per', 'Perimeter (LF)'], ['wall', 'Wall area = perimeter x height']],
       cnt: [['ea', 'Count (EA)'], ['eachsf', 'Each point covers SF'], ['eachlf', 'Each point is LF']]
     };
-    function measMode(m) { var l = MODES[m.type]; return l.some(function (x) { return x[0] === m.mode; }) ? m.mode : l[0][0]; }
+    // A map area with no perimeter typed in can only be used as an area.
+    function modesFor(m) { return m.sat && m.type === 'area' && !m.sat.per ? MODES.area.slice(0, 1) : MODES[m.type]; }
+    function measMode(m) { var l = modesFor(m); return l.some(function (x) { return x[0] === m.mode; }) ? m.mode : l[0][0]; }
     function measNum(m) { return m.num == null || m.num === '' ? (measMode(m) === 'wall' ? 8 : 0) : num(m.num); }
     function perimLF(m) {
+      if (m.sat) return m.sat.per || null;
       var c = calFor(m.page); if (!c) return null;
       var L = 0, n = m.pts.length;
       for (var i = 0; i < n; i++) { var a = m.pts[i], b = m.pts[(i + 1) % n]; L += Math.hypot(b[0] - a[0], b[1] - a[1]); }
@@ -4241,12 +4264,16 @@
     function figText(f) { return f.need ? 'enter the number' : '= ' + f.v.toFixed(f.u === 'EA' ? 0 : 1) + ' ' + f.u + (f.note ? ' (' + f.note + ')' : ''); }
     function asmOptions(unit) { return P.asm.filter(function (a) { return a.unit === unit; }).map(function (a) { return '<option value="' + a.id + '">' + esc(a.name) + '</option>'; }).join(''); }
     function renderMeas() {
-      var box = $e('meas'), L = S.takeoff.meas;
-      $e('meas-empty').hidden = !!L.length;
-      box.innerHTML = L.map(function (m) {
+      var plan = S.takeoff.meas.filter(function (m) { return !m.sat; });
+      $e('meas-empty').hidden = !!plan.length;
+      $e('meas').innerHTML = measCards(plan);
+      $e('sat-meas').innerHTML = measCards(S.takeoff.meas.filter(function (m) { return m.sat; }));
+    }
+    function measCards(L) {
+      return L.map(function (m) {
         var v = measValue(m), f = measFigure(m), mode = measMode(m), nl = numLabel(m);
         var opts = f ? asmOptions(f.u) : '';
-        var modeSel = '<select data-mode title="How to figure this measurement">' + MODES[m.type].map(function (x) { return '<option value="' + x[0] + '"' + (x[0] === mode ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select>';
+        var modeSel = '<select data-mode title="How to figure this measurement">' + modesFor(m).map(function (x) { return '<option value="' + x[0] + '"' + (x[0] === mode ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select>';
         var numIn = nl ? '<input class="mnum" data-num type="number" min="0" step="any" value="' + (measNum(m) || '') + '" placeholder="0"><span class="mlbl">' + nl + '</span>' : '';
         var ok = f && !f.need && opts;
         return '<div class="meas" data-id="' + m.id + '"><div class="top"><span class="pill">' + (m.type === 'len' ? 'LF' : m.type === 'area' ? 'SF' : 'EA') + (m.page > 1 ? ' p' + m.page : '') + '</span>' +
@@ -4254,15 +4281,69 @@
           (f ? '<div class="add">' + modeSel + numIn + '<span class="res" data-res>' + esc(figText(f)) + '</span>' +
             '<select data-asm>' + (opts || '<option value="">No work type with unit ' + f.u + '</option>') + '</select><button class="small go" data-send' + (ok ? '' : ' disabled') + '>Add to estimate</button>' +
             (m.type === 'len' ? '<button class="small alt" data-frame title="Fill the Framing calculator with this length">Frame it</button>' : '') +
-            (m.type === 'area' ? '<button class="small alt" data-frame title="Fill the Framing calculator with the perimeter of this room as wall length, with its corners">Frame the walls</button>' : '') + '</div>' : '') +
+            (m.type === 'area' && (!m.sat || m.sat.per) ? '<button class="small alt" data-frame title="Fill the Framing calculator with the perimeter of this room as wall length, with its corners">Frame the walls</button>' : '') + '</div>' : '') +
           (m.type === 'cnt' ? '<div class="add"><button class="small alt" data-openings title="Fill the Framing calculator with this count as the number of openings (doors, windows)">Use as openings for framing</button></div>' : '') + '</div>';
       }).join('');
     }
+    // ----- satellite measure (satellitearea.com in a frame; readings are typed in) -----
+    var SAT_UNITS = {
+      area: [['sqft', 'sq ft', 1], ['ac', 'acres', 43560], ['sqyd', 'sq yd', 9], ['sqm', 'sq m', 10.7639104]],
+      len: [['ft', 'feet', 1], ['yd', 'yards', 3], ['m', 'meters', 3.280839895], ['mi', 'miles', 5280]]
+    };
+    var SAT_WORDS = {
+      area: { sqft: 'sqft', 'ft\u00b2': 'sqft', ft2: 'sqft', sf: 'sqft', squarefeet: 'sqft', ac: 'ac', acre: 'ac', acres: 'ac', sqyd: 'sqyd', 'yd\u00b2': 'sqyd', yd2: 'sqyd', squareyards: 'sqyd', sqm: 'sqm', 'm\u00b2': 'sqm', m2: 'sqm', squaremeters: 'sqm' },
+      len: { ft: 'ft', feet: 'ft', foot: 'ft', lf: 'ft', "'": 'ft', yd: 'yd', yds: 'yd', yard: 'yd', yards: 'yd', m: 'm', meter: 'm', meters: 'm', mi: 'mi', mile: 'mi', miles: 'mi' }
+    };
+    // "1,250", "0.25 ac" or "140 ft". kind comes from the unit when one is typed; null = not readable.
+    function satParse(text) {
+      var m = String(text || '').toLowerCase().replace(/,/g, '').trim().match(/^([0-9]*\.?[0-9]+)\s*(.*)$/);
+      if (!m) return null;
+      var u = m[2].replace(/[\s.]/g, '');
+      if (!u) return { v: parseFloat(m[1]), unit: '', kind: '' };
+      var kind = SAT_WORDS.area.hasOwnProperty(u) ? 'area' : SAT_WORDS.len.hasOwnProperty(u) ? 'len' : '';
+      return kind ? { v: parseFloat(m[1]), unit: SAT_WORDS[kind][u], kind: kind } : null;
+    }
+    function satFactor(kind, unit) { var x = SAT_UNITS[kind].filter(function (a) { return a[0] === unit; })[0]; return x ? x[2] : 1; }
+    function satKind() {
+      var kind = $e('sat-type').value;
+      $e('sat-unit').innerHTML = SAT_UNITS[kind].map(function (a) { return '<option value="' + a[0] + '">' + a[1] + '</option>'; }).join('');
+      $e('sat-perwrap').hidden = kind !== 'area';
+    }
+    function satReading() {
+      var p = satParse($e('sat-val').value);
+      if (!p || !p.unit) return;
+      if ($e('sat-type').value !== p.kind) { $e('sat-type').value = p.kind; satKind(); }
+      $e('sat-unit').value = p.unit;
+    }
+    function showSat() {
+      var f = $e('sat-map');
+      if (!f.getAttribute('src')) f.setAttribute('src', f.dataset.src);
+      var ad = String(S.job.address || '').trim();
+      $e('sat-addr').textContent = ad ? 'Job address: ' + ad : 'No job address on this estimate. Type one in the search box on the map.';
+      $e('sat-copy').hidden = !ad;
+      renderMeas();
+    }
+    function satSave() {
+      satReading();
+      var p = satParse($e('sat-val').value), kind = $e('sat-type').value;
+      if (!p || !(p.v > 0)) { banner('Type the number from the map in Reading, like 1,250 or 0.25 ac.', 'err'); return; }
+      var rec = { v: round2(p.v * satFactor(kind, p.unit || $e('sat-unit').value)), per: 0 };
+      var pt = $e('sat-per').value.trim();
+      if (kind === 'area' && pt) {
+        var q = satParse(pt);
+        if (!q || q.kind === 'area' || !(q.v > 0)) { banner('Type the perimeter as a length, like 140 or 140 ft.', 'err'); return; }
+        rec.per = round2(q.v * satFactor('len', q.unit || 'ft'));
+      }
+      var k = S.takeoff.meas.filter(function (m) { return m.sat && m.type === kind; }).length + 1;
+      S.takeoff.meas.push({ id: uid(), page: 0, type: kind, pts: [], sat: rec, label: $e('sat-label').value.trim() || 'Map ' + (kind === 'area' ? 'area ' : 'length ') + k });
+      $e('sat-label').value = ''; $e('sat-val').value = ''; $e('sat-per').value = '';
+      saveDraft(); renderMeas(); toast('Saved ' + rec.v + (kind === 'area' ? ' SF.' : ' LF.'));
+    }
     function openPlan(f) {
       var isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
-      if (S.takeoff.meas.length && S.takeoff.file && S.takeoff.file !== f.name) {
+      if (S.takeoff.meas.some(function (m) { return !m.sat; }) && S.takeoff.file && S.takeoff.file !== f.name) {
         if (!confirm('This is a different plan from "' + S.takeoff.file + '". Clear the existing measurements?')) return;
-        S.takeoff = { file: f.name, cal: {}, meas: [] };
+        S.takeoff = { file: f.name, cal: {}, meas: S.takeoff.meas.filter(function (m) { return m.sat; }) };
       }
       S.takeoff.file = f.name;
       saveDraft(); T.pts = []; T.calPts = null; T.page = 1;
@@ -4967,7 +5048,8 @@
         if (e.key === 'Escape') { T.pts = []; T.calPts = null; drawOverlay(); }
         if (e.key === 'Backspace') { T.pts.pop(); drawOverlay(); e.preventDefault(); }
       });
-      $e('meas').addEventListener('input', function (e) {
+      [$e('meas'), $e('sat-meas')].forEach(function (box) {
+      box.addEventListener('input', function (e) {
         var card = e.target.closest('.meas'); if (!card) return;
         var m = S.takeoff.meas.filter(function (x) { return x.id === card.dataset.id; })[0]; if (!m) return;
         if (e.target.dataset.f === 'label') { m.label = e.target.value; saveDraft(); drawOverlay(); }
@@ -4978,27 +5060,27 @@
           if (f && btn) btn.disabled = !!f.need || !card.querySelector('[data-asm]').value;
         }
       });
-      $e('meas').addEventListener('change', function (e) {
+      box.addEventListener('change', function (e) {
         if (!e.target.hasAttribute('data-mode')) return;
         var card = e.target.closest('.meas'); if (!card) return;
         var m = S.takeoff.meas.filter(function (x) { return x.id === card.dataset.id; })[0]; if (!m) return;
         m.mode = e.target.value; m.num = ''; saveDraft(); renderMeas();
       });
-      $e('meas').addEventListener('click', function (e) {
+      box.addEventListener('click', function (e) {
         var card = e.target.closest('.meas'); if (!card) return;
         var m = S.takeoff.meas.filter(function (x) { return x.id === card.dataset.id; })[0]; if (!m) return;
         if (e.target.closest('[data-del]')) { S.takeoff.meas = S.takeoff.meas.filter(function (x) { return x !== m; }); saveDraft(); renderMeas(); drawOverlay(); }
         if (e.target.closest('[data-send]')) {
           var v = measFigure(m), asm = card.querySelector('[data-asm]').value;
-          if (v && !v.need && addAssembly(asm, round2(v.v), num($e('tk-waste').value), m.label + (v.note ? ' (' + v.note + ')' : ''))) { toast('Added to the estimate: ' + round2(v.v) + ' ' + v.u); renderMatList(); }
+          if (v && !v.need && addAssembly(asm, round2(v.v), num($e(m.sat ? 'sat-waste' : 'tk-waste').value), m.label + (v.note ? ' (' + v.note + ')' : ''))) { toast('Added to the estimate: ' + round2(v.v) + ' ' + v.u); renderMatList(); }
         }
         if (e.target.closest('[data-frame]')) {
           var fv = measValue(m); if (!fv) { banner('Set the scale first.', 'err'); return; }
           var run = m.type === 'area' ? perimLF(m) : fv.v;
           showSub('estimate'); frInit(); fe('kind').value = 'wall'; fe('run').value = round2(run); fe('label').value = m.label;
-          if (m.type === 'area') fe('corners').value = m.pts.length;
+          if (m.type === 'area') fe('corners').value = m.sat ? 4 : m.pts.length;
           frRender(); $e('fr-card').scrollIntoView({ block: 'start' });
-          toast(m.type === 'area' ? 'Wall length ' + round2(run) + ' LF and ' + m.pts.length + ' corners filled in. Set height and openings, then click Add framing to estimate.' : 'Length filled in. Pick the spacing and size, then click Add framing to estimate.');
+          toast(m.type === 'area' ? 'Wall length ' + round2(run) + ' LF and ' + (m.sat ? '4 corners filled in (check that count).' : m.pts.length + ' corners filled in.') + ' Set height and openings, then click Add framing to estimate.' : 'Length filled in. Pick the spacing and size, then click Add framing to estimate.');
         }
         if (e.target.closest('[data-openings]')) {
           var cnt = m.pts.length;
@@ -5006,6 +5088,15 @@
           $e('fr-card').scrollIntoView({ block: 'start' });
           toast(cnt + ' openings filled in. Add the wall length (Frame the walls on an Area), then click Add framing to estimate.');
         }
+      });
+      });
+      satKind();
+      $e('sat-type').addEventListener('change', satKind);
+      $e('sat-val').addEventListener('change', satReading);
+      $e('sat-save').addEventListener('click', satSave);
+      ['sat-label', 'sat-val', 'sat-per'].forEach(function (id) { $e(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); satSave(); } }); });
+      $e('sat-copy').addEventListener('click', function () {
+        navigator.clipboard.writeText(String(S.job.address || '').trim()).then(function () { toast('Address copied. Paste it in the search box on the map.'); }, function () { banner('Could not copy. Type the address in the search box on the map.', 'err'); });
       });
       // quote
       $e('q-detail').addEventListener('change', renderQuote);
@@ -5143,6 +5234,7 @@
         renderSaved(); renderAsmSelect(); renderTotals(); renderItems(); frRender();
         if (sub === 'prices') fillPrices();
         if (sub === 'takeoff') renderMeas();
+        if (sub === 'sat') showSat();
         if (sub === 'quote') renderQuote();
       });
     };
@@ -5239,6 +5331,18 @@
         ex: '<b>An 8 ft x 8 ft room with 3 windows and 1 door.</b><br>Area around the room: 64 SF, perimeter 32 LF.<br>Click <i>Frame the walls</i>: 32 LF and 4 corners are filled in.<br>Count just the 3 windows and the door, click <i>Use as openings</i>: 4 openings.<br>On the Estimate tab set height 8 ft and click <i>Add framing to estimate</i>.',
         watch: ['Feet only show once the scale is set. If a plan was shrunk to fit letter paper, use two clicks on a known dimension instead of a printed scale.', 'Count only the things you want counted. Every click adds one.', 'Opening a different plan asks before it clears the old measurements.']
       },
+      'est-sat': {
+        t: 'Estimator: Satellite measure',
+        intro: 'Measure a lawn, deck, roof outline or fence run from a satellite picture, then send the number to the estimate.',
+        steps: [
+          ['Find the job', 'Click <i>Copy address</i>, paste it in the search box on the map and zoom in.'],
+          ['Draw it', '<i>Draw Area</i>: click each corner, then click the first corner again. <i>Draw Line</i>: click along a fence or edge. The reading shows in the map\'s side panel (scroll inside the map if you do not see it).'],
+          ['Type the reading', 'Name it, type the number in <i>Reading</i> and match the unit (typing <i>0.25 ac</i> or <i>140 ft</i> picks it for you). Add the perimeter if you want wall area or framing from an area. Click <i>Save measurement</i>.'],
+          ['Add it to the estimate', 'On the saved measurement pick a work type and click <i>Add to estimate</i>.']
+        ],
+        ex: '<b>A 0.05 acre lawn to re-seed.</b><br>Draw the area, type <i>0.05 ac</i>, save. It becomes <b>2,178 SF</b>, ready to add to any work type priced per SF.',
+        watch: ['These are planning numbers from a picture, not a survey. Do not use them for property lines or permits, and check anything you order material from with a tape.', 'Roofs and slopes read flat from above, so the real surface is larger.', 'The map is another company\'s website. Drawings on it are gone if you reload Office; the measurements you saved here stay with the estimate.']
+      },
       'est-prices': {
         t: 'Estimator: Price list',
         intro: 'These are the numbers every estimate is built from. Set them once and they save for you and sync across your devices.',
@@ -5331,13 +5435,13 @@
         watch: ['These lists are saved on this device only.', 'The starter lists are suggestions. Remove or add tools until they match what FLFC really carries.']
       }
     };
-    var ORDER = [['cust', 'Customers'], ['out', 'Outreach'], ['logs', 'Logs'], ['est-estimate', 'Estimate'], ['est-takeoff', 'Plan takeoff'], ['est-prices', 'Price list'], ['est-quote', 'Quote'], ['est-results', 'Results'], ['oh', 'Overhead'], ['tool', 'Tools']];
+    var ORDER = [['cust', 'Customers'], ['out', 'Outreach'], ['logs', 'Logs'], ['est-estimate', 'Estimate'], ['est-takeoff', 'Plan takeoff'], ['est-sat', 'Satellite measure'], ['est-prices', 'Price list'], ['est-quote', 'Quote'], ['est-results', 'Results'], ['oh', 'Overhead'], ['tool', 'Tools']];
     var isOpen = false, forced = null, el = document.getElementById('help'), btn = document.getElementById('tabHelp');
     function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
     function currentKey() {
       var tab = typeof curTab === 'string' ? curTab : 'cust';
       if (tab !== 'est') return tab;
-      var subs = ['estimate', 'takeoff', 'prices', 'quote', 'results'];
+      var subs = ['estimate', 'takeoff', 'sat', 'prices', 'quote', 'results'];
       for (var i = 0; i < subs.length; i++) { var s = document.getElementById('e-sec-' + subs[i]); if (s && !s.hidden) return 'est-' + subs[i]; }
       return 'est-estimate';
     }
